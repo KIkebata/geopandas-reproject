@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "geopandas-reproject"
+version = "0.1.14"
+description = "Parallel GeoPandas reprojection with optional bounded line and polygon repair"
+authors = [{ name = "geopandas-reproject contributors" }]
+maintainers = [{ name = "KIkebata" }]
+keywords = ["geopandas", "pyproj", "reprojection", "geometry", "gis"]
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "geopandas>=1.1.3,<1.2; python_version < '3.11'",
+    "geopandas>=1.2,<1.3; python_version >= '3.11'",
+    "numpy>=2", "shapely>=2.1", "pyproj>=3.7",
+]
+
+[project.urls]
+Repository = "https://github.com/KIkebata/geopandas-reproject"
+Issues = "https://github.com/KIkebata/geopandas-reproject/issues"
+
+[project.optional-dependencies]
+test = ["pytest", "jupyter-client", "ipykernel"]
+quality = ["ruff", "basedpyright", "typing_extensions>=4.3"]
+benchmark = ["dask-geopandas>=0.5", "psutil"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/geopandas_reproject"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/geopandas_reproject/*.py", "/src/geopandas_reproject/py.typed",
+    "/tests/test_*.py", "/tests/typing/*.py", "/tests/typing/pyrightconfig.json",
+    "/benchmarks/*.py", "/benchmarks/*.json", "/benchmarks/*.csv",
+    "/patches/geopandas-*.patch", "/docs/*.md", "/LICENSE", "/README.md",
+    "/CHANGELOG.md", "/CONTRIBUTING.md", "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "D", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["D"]
+"benchmarks/**/*.py" = ["D"]
+
+[tool.ruff.lint.isort]
+section-order = ["future", "standard-library", "third-party", "geo", "first-party", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+geo = ["geopandas", "shapely", "pyproj"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.basedpyright]
+include = ["src"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"

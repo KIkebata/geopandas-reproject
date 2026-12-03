@@ -1,0 +1,6 @@
+{
+  "include": ["consumer.py"],
+  "typeCheckingMode": "standard",
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "pythonVersion": "3.10"
+}

@@ -1,0 +1,86 @@
+[
+  {
+    "wall": 156.499,
+    "parent_operation_selection": 7.1546,
+    "worker_transformer_setup": 10.7527,
+    "validation_outside_repair": 146.4187,
+    "extract_coordinates": 4.1789,
+    "proj_transform": 177.477,
+    "projection_including_writeback": 184.3847,
+    "rebuild_polygons": 12.9729,
+    "repair_lock_wait": 27.4486,
+    "repair_lock_held": 100.3197
+  },
+  {
+    "wall": 159.5225,
+    "parent_operation_selection": 7.7189,
+    "worker_transformer_setup": 9.9438,
+    "validation_outside_repair": 148.0007,
+    "extract_coordinates": 4.3275,
+    "proj_transform": 175.2821,
+    "projection_including_writeback": 181.9859,
+    "rebuild_polygons": 13.4071,
+    "repair_lock_wait": 36.2557,
+    "repair_lock_held": 102.7571
+  },
+  {
+    "wall": 161.9038,
+    "parent_operation_selection": 7.5344,
+    "worker_transformer_setup": 10.794,
+    "validation_outside_repair": 149.6023,
+    "extract_coordinates": 4.4715,
+    "proj_transform": 179.0943,
+    "projection_including_writeback": 185.6391,
+    "rebuild_polygons": 13.4463,
+    "repair_lock_wait": 38.4056,
+    "repair_lock_held": 103.5961
+  },
+  {
+    "wall": 207.1362,
+    "parent_operation_selection": 7.2906,
+    "worker_transformer_setup": 10.5707,
+    "validation_outside_repair": 224.0635,
+    "extract_coordinates": 5.5731,
+    "proj_transform": 223.2944,
+    "projection_including_writeback": 230.3352,
+    "rebuild_polygons": 17.5933,
+    "repair_lock_wait": 51.6732,
+    "repair_lock_held": 130.0919
+  },
+  {
+    "wall": 213.8687,
+    "parent_operation_selection": 8.0362,
+    "worker_transformer_setup": 12.7366,
+    "validation_outside_repair": 228.1832,
+    "extract_coordinates": 6.1946,
+    "proj_transform": 229.7973,
+    "projection_including_writeback": 238.9755,
+    "rebuild_polygons": 19.9481,
+    "repair_lock_wait": 41.5569,
+    "repair_lock_held": 132.8334
+  },
+  {
+    "wall": 204.338,
+    "parent_operation_selection": 8.5619,
+    "worker_transformer_setup": 10.8782,
+    "validation_outside_repair": 218.2817,
+    "extract_coordinates": 5.1807,
+    "proj_transform": 226.4504,
+    "projection_including_writeback": 233.4779,
+    "rebuild_polygons": 17.9841,
+    "repair_lock_wait": 47.1844,
+    "repair_lock_held": 122.5893
+  },
+  {
+    "wall": 219.2913,
+    "parent_operation_selection": 7.5454,
+    "worker_transformer_setup": 10.18,
+    "validation_outside_repair": 228.7648,
+    "extract_coordinates": 5.5311,
+    "proj_transform": 228.7416,
+    "projection_including_writeback": 236.2864,
+    "rebuild_polygons": 31.0077,
+    "repair_lock_wait": 63.2323,
+    "repair_lock_held": 139.1286
+  }
+]
