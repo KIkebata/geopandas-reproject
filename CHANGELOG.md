@@ -1,9 +1,10 @@
 # Release notes
 
-## 0.1.14
+## 0.1.15
 
-First public source snapshot. Earlier version numbers in the
+First public release. Earlier version numbers in the
 [performance report](docs/performance.md) refer to development builds.
+The reprojection code is unchanged from 0.1.14.
 
 - Reproject GeoSeries and GeoDataFrames with threads or spawned processes.
   The default uses a single worker and leaves repair disabled.

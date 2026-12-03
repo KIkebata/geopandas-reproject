@@ -14,7 +14,13 @@ Run the following from a checkout or an extracted source distribution.
 python -m pip install .
 ```
 
-Alternatively, install a downloaded release wheel with `python -m pip install geopandas_reproject-0.1.14-py3-none-any.whl`. On Python 3.10, pip selects GeoPandas 1.1.3 or later in the 1.1 series. On Python 3.11 and later it selects GeoPandas 1.2.x. The wheel includes inline type annotations and a `py.typed` marker.
+Alternatively, install the [v0.1.15 release](https://github.com/KIkebata/geopandas-reproject/releases/tag/v0.1.15) directly.
+
+```console
+python -m pip install https://github.com/KIkebata/geopandas-reproject/releases/download/v0.1.15/geopandas_reproject-0.1.15-py3-none-any.whl
+```
+
+On Python 3.10, pip selects GeoPandas 1.1.3 or later in the 1.1 series. On Python 3.11 and later it selects GeoPandas 1.2.x. The wheel includes inline type annotations and a `py.typed` marker.
 
 ```python
 import geopandas as gpd

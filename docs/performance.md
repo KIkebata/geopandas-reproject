@@ -1,6 +1,6 @@
 # Time and memory on synthetic crowns
 
-The first public source snapshot is 0.1.14. The tables include measurements
+The first public release is 0.1.15. The tables include measurements
 from earlier development builds. Commands comparing multiple versions require
 local copies of those wheels, which are excluded from this repository.
 To benchmark the installed version alone, use the
