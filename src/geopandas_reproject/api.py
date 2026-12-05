@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import sys
 import warnings
@@ -31,8 +32,37 @@ from ._worker import (
     configure_process,
     grid_config,
     pack_wkb,
+    polygon_plan,
     transform_chunk,
+    transform_polygons,
 )
+
+# Count real coordinates before creating a pool. Empty rows only carry weight
+# later, when balancing the slices of a layer that warrants parallel execution.
+_SERIAL_COORDINATE_LIMIT = 100_000
+
+
+def _shift_limit(value: float) -> float:
+    """Compare displacements in double precision, even for NumPy scalars."""
+    message = "max_shift_m must be finite and nonnegative"
+    if not isinstance(value, Real) or value < 0:
+        raise ValueError(message)
+    try:
+        limit = float(value)
+    except OverflowError as exc:
+        raise ValueError(message) from exc
+    if not math.isfinite(limit):
+        raise ValueError(message)
+    return limit
+
+
+def _index_label(label: object) -> object:
+    """Keep numeric index labels stable in diagnostics across NumPy versions."""
+    if isinstance(label, np.generic) and label.dtype.kind in "biufc":
+        return label.item()
+    if isinstance(label, tuple):
+        return tuple(_index_label(part) for part in label)
+    return label
 
 
 def _available_cpus() -> int:
@@ -108,7 +138,8 @@ def _slices(
     list of tuple of int
         Half-open row ranges ``(start, stop)`` suitable for slicing the input.
     """
-    weights = np.maximum(counts, 1).cumsum()
+    # NumPy 1.x on 64-bit Windows accumulates int32 counts in 32 bits.
+    weights = np.maximum(counts, 1).cumsum(dtype=np.int64)
     chunks = min(len(counts), chunks)
     boundaries = np.unique(
         np.r_[
@@ -201,9 +232,14 @@ def to_crs(
     epsg : int, optional
         Target EPSG code. Required when ``crs`` is omitted.
     n_jobs : int, default 1
-        Positive worker count, or -1 for the CPUs available to the process.
+        Maximum worker count, or -1 for the CPUs available to the process.
+        Both backends run in the calling thread for at most 100,000 coordinates
+        or fewer than two rows. Ring closures count. Empty and missing geometries
+        contribute zero coordinates.
     backend : {"threads", "processes"}, default "threads"
         Use threads or spawn-based processes to transform complete features.
+        With four threads and eligible XY polygons, iterative repair runs
+        on the caller while up to three workers project subsequent rows.
     repair_method : {None, "iterative"}, default None
         With "iterative", repair valid 2D lines and polygons that become
         invalid in horizontal 2D coordinate systems. Supports LinearRings,
@@ -268,12 +304,8 @@ def to_crs(
         raise ValueError("backend must be 'threads' or 'processes'")
     if repair_method not in (None, "iterative"):
         raise ValueError("repair_method must be None or 'iterative'")
-    if repair_method and (
-        not isinstance(max_shift_m, Real)
-        or not np.isfinite(max_shift_m)
-        or max_shift_m < 0
-    ):
-        raise ValueError("max_shift_m must be finite and nonnegative")
+    if repair_method:
+        max_shift_m = _shift_limit(max_shift_m)
 
     series = obj.geometry if frame else obj
     src = series.crs
@@ -296,6 +328,14 @@ def to_crs(
     if target_definition != dst.srs:
         dst = CRS(target_definition)
     same = src.is_exact_same(dst)
+    coordinates = None
+    total = 0
+    if workers > 1 and (not same or repair_method):
+        # Decide before process-only validation, ring wrapping and WKB transport.
+        coordinates = shapely.get_num_coordinates(data)
+        total = int(coordinates.sum(dtype=np.int64))
+        if total <= _SERIAL_COORDINATE_LIMIT:
+            workers = 1
     args = (
         source_definition,
         target_definition,
@@ -315,6 +355,11 @@ def to_crs(
             point_failure = exc
             data = data[:stop]
             workers = min(workers, stop)
+            if coordinates is not None:
+                coordinates = coordinates[:stop]
+                total = int(coordinates.sum(dtype=np.int64))
+                if total <= _SERIAL_COORDINATE_LIMIT:
+                    workers = 1
         if not same or repair_method:
             layout = RingLayout.find(
                 data,
@@ -322,21 +367,36 @@ def to_crs(
                 wrap_rings=bool(repair_method)
                 or (backend == "processes" and workers > 1),
             )
+        plan = None
+        if workers == 4 and backend == "threads" and not same and layout is None:
+            plan = polygon_plan(data, src, dst, settings)
         if layout is not None:
             data = layout.replace(data, restore=False)
         if same and repair_method is None:
             result = data
         elif workers <= 1:
             result = transform_chunk(data, 0, *args, False)
+        elif plan is not None:
+            assert coordinates is not None
+            # Keep million-coordinate layers at the previous buffer size.
+            chunks = (
+                32 if _large_thread_call(workers, backend, len(data), total) else 16
+            )
+            result = transform_polygons(
+                data,
+                _slices(coordinates, chunks),
+                plan,
+                settings,
+                repair_method,
+                max_shift_m,
+            )
         else:
             result = np.empty_like(data)
             packed = backend == "processes"
             if packed and os.name == "nt":
                 workers = min(61, workers)
-            coordinates = shapely.get_num_coordinates(data)
-            large = _large_thread_call(
-                workers, backend, len(data), int(coordinates.sum())
-            )
+            assert coordinates is not None
+            large = _large_thread_call(workers, backend, len(data), total)
             slices = _slices(coordinates, workers * (8 if large else 2))
             definitions = None
             if (
@@ -379,7 +439,7 @@ def to_crs(
         if point_failure is not None:
             raise point_failure
     except UserGridMismatch as exc:
-        if workers <= 1:
+        if workers <= 1 or grid_config() != settings:
             message = "PROJ user grid directory changed during the call"
             raise ValueError(message) from exc
         warnings.warn(
@@ -403,7 +463,7 @@ def to_crs(
         )
     except FeatureError as exc:
         position, diagnostic = exc.args
-        label = series.index[position]
+        label = _index_label(series.index[position])
         original = series.iloc[position]
         feature = (
             "LinearRing" if isinstance(original, shapely.LinearRing) else "Geometry"

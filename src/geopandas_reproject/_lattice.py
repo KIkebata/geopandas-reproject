@@ -248,13 +248,13 @@ def _sparse_edge_pairs(
     left = np.minimum(edges[:, 0], edges[:, 1])
     right = np.maximum(edges[:, 0], edges[:, 1])
     span = right - left
-    if int(span.sum()) + len(edges) > min(8 * len(xy), _MAX_QUERY_PAIRS):
+    if int(span.sum(dtype=np.int64)) + len(edges) > min(8 * len(xy), _MAX_QUERY_PAIRS):
         return None
 
     counts = np.maximum(span - 1, 0)
-    edge = np.repeat(np.arange(len(edges)), counts)
-    vertex = np.arange(len(edge)) + np.repeat(
-        left + 1 - (np.cumsum(counts) - counts), counts
+    edge = np.repeat(np.arange(len(edges), dtype=np.intp), counts)
+    vertex = np.arange(len(edge), dtype=np.intp) + np.repeat(
+        left + 1 - (np.cumsum(counts, dtype=np.intp) - counts), counts
     )
     y0, y1 = xy[left, 1], xy[right, 1]
     keep = (high[vertex, 1] >= np.minimum(y0, y1)[edge]) & (
@@ -488,7 +488,7 @@ def repair_invalid_polygon(
         rings = shapely.get_rings(shapely.get_parts(polygon))
         winding = shapely.is_ccw(rings)
         counts = shapely.get_num_coordinates(rings)
-        connected[np.cumsum(counts[counts > 0])[:-1] - 1] = False
+        connected[np.cumsum(counts[counts > 0], dtype=np.intp)[:-1] - 1] = False
     edges = np.column_stack([ids[:-1][connected], ids[1:][connected]])
     raw_xy = (
         shapely.get_coordinates(projected_polygon)

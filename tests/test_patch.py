@@ -45,6 +45,7 @@ for cls in (gpd.GeoDataFrame, gpd.GeoSeries):
         examples[start:], {"gdf": f, "s": f.geometry}, cls.__name__, "", 0, ""
     )
     assert doctest.DocTestRunner().run(test) == (0, 2)
+f = gpd.GeoDataFrame(geometry=[box(1, 2, 3, 4)] * 20_001, crs=4326)
 for backend in ('threads', 'processes'):
     opts = dict(epsg=3857, n_jobs=2, backend=backend, repair_method='iterative')
     expected = to_crs(f, **opts).geometry.to_wkb()

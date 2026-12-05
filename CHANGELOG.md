@@ -1,5 +1,38 @@
 # Release notes
 
+## 0.1.19 (unreleased)
+
+- Require pandas 2.2.2 or later to avoid incompatible NumPy 2 wheels.
+- Normalize the repair limit once per call so a NumPy float32 limit is
+  enforced at double precision on both NumPy 1.x and 2.x.
+- Format numeric index labels consistently in errors, including MultiIndex
+  levels. Add a regression check for overflowing edge candidate counts.
+
+## 0.1.18 (local baseline)
+
+- Support NumPy 1.24–1.26 on Python 3.10 and 3.11, and NumPy 1.26 on
+  Python 3.12 with GeoPandas 1.1.3. Install with `"numpy<2"` to keep NumPy 1.x.
+  GeoPandas 1.2 continues to require NumPy 2.
+- Use 64-bit cumulative weights and native-width indices for coordinate
+  offsets and polygon repair on Windows with NumPy 1.x.
+
+## 0.1.17 (local baseline)
+
+- Select a fixed XY projection once for eligible four-thread Polygon and
+  MultiPolygon layers. Each worker owns its forward transformer. Iterative
+  repair reserves one slot for the caller and creates the inverse on demand.
+- Keep the 100,000-coordinate cutoff. Use up to 16 slices, or 32 for layers
+  with at least 10,000 rows and one million coordinates to limit peak memory.
+- Recheck PROJ settings on reuse and before returning. Resolve competing
+  validation and projection errors in input order using the serial path.
+
+## 0.1.16 (local baseline)
+
+- Treat `n_jobs` as a maximum. Ordinary conversion and iterative repair run
+  without a pool at or below 100,000 coordinates on both backends. Larger
+  inputs reuse the same counts for partitioning. Missing and empty rows
+  contribute zero to the cutoff and retain their place in the result.
+
 ## 0.1.15
 
 First public release. Earlier version numbers in the

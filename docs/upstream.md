@@ -2,6 +2,45 @@
 
 ## Parallel transformation
 
+For an opt-in thread count, keep the default serial path and treat the
+requested count as a maximum. A [coordinate cutoff](performance.md#version-0116--automatic-scheduling)
+avoids starting a pool for many small features. Ring closures count, while
+empty and missing rows have weight zero when deciding whether to start workers.
+
+We tested a separate scheduler around the original array transform in
+[GeoPandas 8619b6820b](https://github.com/geopandas/geopandas/blob/8619b6820b5352503ae1a4e0a308d18277661c7b/geopandas/array.py).
+On the upstream 20,000-point fixture with integer EPSG codes, four threads
+took 18.54 and 22.21 ms across two Windows builds. The 100,000-coordinate
+guard brought those medians to 11.90 and 12.33 ms, close to the original
+11.58 and 11.95 ms. For 10,000 synthetic crowns the guarded prototype took
+96.56 and 144.38 ms against 207.45 and 213.07 ms upstream. For 1,000 crowns
+(123,000 coordinates) it still lost to serial in both builds. Additional
+measurements on other machines would help select an upstream cutoff.
+These original seven-run comparisons isolate scheduling and omit all extension-specific
+validation, transformer selection and geometry repair.
+
+### Follow-up on operation selection
+
+In a second experiment we reused the forward definition for fixed, grid-free
+2D polygon transforms. Each worker called the original GeoPandas array function
+using its own transformer. The experiment combined this change with 16 slices
+for medium layers and 32 for layers with at least 10,000 rows and one million
+coordinates. All timings are median milliseconds from seven shuffled calls.
+
+| PROJ | Crowns | Upstream serial | Cutoff alone | Cutoff and fixed operation |
+|---|---:|---:|---:|---:|
+| 9.8.1 | 1,000 | 20.93 | 33.17 | 12.06 |
+| 9.8.1 | 10,000 | 210.72 | 113.26 | 83.93 |
+| 9.9.0 | 1,000 | 21.54 | 96.81 | 12.03 |
+| 9.9.0 | 10,000 | 216.52 | 162.78 | 78.77 |
+
+The 20,000-point fixtures stayed serial. The NYBB operation used the general
+threaded path. All 74 upstream CRS tests passed on each stack with the hook.
+Keep the upstream discussion focused on optional threads, the serial default,
+operation eligibility and portability. The independent extension also supports
+[ordered iterative repair](performance.md#version-0117--polygon-scheduling).
+That functionality is outside this upstream experiment.
+
 Dask-GeoPandas already offers partitioned `to_crs` and can run iterative repair inside each partition. Both alternatives are benchmarked. The extension addresses applications that already own an in-memory GeoDataFrame and need a synchronous result. [Dask-GeoPandas API](https://dask-geopandas.readthedocs.io/en/stable/docs/reference/api/dask_geopandas.GeoDataFrame.html)
 
 On 10,000 sparse synthetic crowns, version 0.1.1 with four threads ran ordinary conversion 2.71–2.88 times as fast as serial GeoPandas on two Windows PROJ builds. Bounded repair on the same workload ran 2.30–2.45 times as fast as serial repair. [End-to-end trials and operation eligibility](performance.md)

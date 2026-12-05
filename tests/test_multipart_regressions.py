@@ -24,7 +24,7 @@ from geopandas_reproject._grids import worker_crs_definition
 
 
 @pytest.fixture(params=[(1, "threads"), (2, "threads"), (2, "processes")])
-def workers(request):
+def workers(request, exercise_workers):
     jobs, backend = request.param
     return dict(n_jobs=jobs, backend=backend)
 
@@ -138,7 +138,9 @@ def test_uniform_serial_multipart_uses_bulk_projection(monkeypatch):
     assert to_crs(source, 4326).to_wkb().equals(expected.to_wkb())
 
 
-def test_uniform_multipoint_reuses_coordinates_for_validation(monkeypatch):
+def test_uniform_multipoint_reuses_coordinates_for_validation(
+    monkeypatch, exercise_workers
+):
     source = gpd.GeoSeries(
         [shapely.multipoints([Point(1, 2, 9), Point(1, 2, 9)])] * 8, crs=6677
     )
@@ -345,6 +347,20 @@ def test_sparse_edge_queries_preserve_tree_order_and_distances(monkeypatch):
     for a, b in zip(sparse, reference, strict=True):
         for value, expected in zip(a, b, strict=True):
             np.testing.assert_array_equal(value, expected)
+
+
+def test_sparse_span_overflow_falls_back_before_allocation(monkeypatch):
+    # On NumPy 1.x on Windows, the default int32 sum would wrap below zero.
+    xy = np.column_stack([np.arange(65_537, dtype=float), np.zeros(65_537)])
+    edges = np.tile(np.array([[0, 65_536]], dtype=np.int32), (32_769, 1))
+    radius = 0.25
+    low, high = xy - radius, xy + radius
+
+    def reject(*args, **kwargs):
+        pytest.fail("dense spans must fall back before allocating candidate pairs")
+
+    monkeypatch.setattr(np, "repeat", reject)
+    assert _lattice._sparse_edge_pairs(xy, edges, low, high, radius) is None
 
 
 def test_sparse_edge_queries_at_distance_boundary():
@@ -587,7 +603,7 @@ def test_ring_validation_diagnostic_uses_original_type(workers):
         )
 
 
-def test_grid_settings_checked_on_cache_hit(monkeypatch):
+def test_grid_settings_checked_on_cache_hit(monkeypatch, exercise_workers):
     config = _worker.grid_config()
     _worker._transformers("EPSG:4326", "EPSG:3857", config, None)
     changed = (config[0], config[1] + "-changed", config[2])
@@ -688,8 +704,9 @@ from multiprocessing import get_context
 import geopandas as gpd
 from shapely import Point
 from pyproj import datadir
-from geopandas_reproject import to_crs
+from geopandas_reproject import api, to_crs
 from geopandas_reproject._worker import grid_config
+api._SERIAL_COORDINATE_LIMIT = -1  # Exercise a real child with a different user grid.
 source = gpd.GeoSeries([Point(1, 2), Point(2, 3)], crs=4326)
 expected = to_crs(source, 3857)
 parent = grid_config()[1]

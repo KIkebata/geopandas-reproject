@@ -48,6 +48,21 @@ def _static_xy(definition: str) -> bool:
     return True
 
 
+def static_horizontal(src: CRS, dst: CRS) -> bool:
+    """Check both CRSs before sharing any coordinate-independent operation."""
+    for crs in (src, dst):
+        if (
+            crs.is_bound
+            or crs.is_compound
+            or len(crs.axis_info) != 2
+            or not (crs.is_projected or crs.is_geographic)
+            or crs.datum is None
+            or "Dynamic" in crs.datum.type_name
+        ):
+            return False
+    return True
+
+
 def operation_pair(src: CRS, dst: CRS) -> OperationPair | None:
     """Select forward and reverse XY operations for reuse across workers.
 
@@ -66,16 +81,8 @@ def operation_pair(src: CRS, dst: CRS) -> OperationPair | None:
         fixed horizontal operation checks. A return value of ``None`` leaves
         operation selection to each worker.
     """
-    for crs in (src, dst):
-        if (
-            crs.is_bound
-            or crs.is_compound
-            or len(crs.axis_info) != 2
-            or not (crs.is_projected or crs.is_geographic)
-            or crs.datum is None
-            or "Dynamic" in crs.datum.type_name
-        ):
-            return None
+    if not static_horizontal(src, dst):
+        return None
     definitions = []
     for source, target in ((src, dst), (dst, src)):
         try:

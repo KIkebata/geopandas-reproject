@@ -1,10 +1,189 @@
-# Time and memory on synthetic crowns
+# Reprojection benchmarks
 
 The first public release is 0.1.15. The tables include measurements
 from earlier development builds. Commands comparing multiple versions require
 local copies of those wheels, which are excluded from this repository.
 To benchmark the installed version alone, use the
 [single-version runner](../README.md#reproduce-the-measurements).
+
+## Version 0.1.19 · NumPy scalar compatibility
+
+We compared the 0.1.18 wheel with the API changes included in 0.1.19 on
+Windows, Python 3.10.20, GeoPandas 1.1.3, pandas 2.3.3, Shapely 2.1.2,
+pyproj 3.7.1 and PROJ 9.5.1. The repair limit is converted once per call
+when repair is enabled. Index formatting runs only on failure.
+
+The table shows median milliseconds per call, **0.1.18 → 0.1.19**. Each
+pair ran in alternating order after a warm-up. We used 12 pairs for crowns
+and 24 pairs of two calls each for MultiPoint. All projections used
+EPSG:6677 to 4326. The synthetic crowns used seed 20261128, with 13 and
+156 repairs respectively. We checked WKB outside the timed interval.
+
+| Input | Workers | Repair | NumPy 1.24.0 | NumPy 2.2.6 |
+|---|---:|---|---:|---:|
+| 1,000 crowns | 4 | Off | 11.28 → 10.93 | 12.12 → 11.94 |
+| 1,000 crowns | 4 | Iterative | 25.66 → 25.09 | 25.76 → 25.55 |
+| 10,000 crowns | 4 | Off | 67.89 → 67.29 | 66.93 → 66.09 |
+| 10,000 crowns | 4 | Iterative | 179.91 → 177.85 | 174.81 → 176.79 |
+| 10,000 crowns | 1 | Iterative | 419.63 → 421.46 | 417.60 → 416.91 |
+| 5,000 MultiPoints | 1 | Off | 6.71 → 6.67 | 6.94 → 7.10 |
+
+With separately loaded worker modules, a follow-up comparison of MultiPoint
+showed about 0.08 ms extra per call on both stacks. To isolate the API change,
+we then shared the worker module and transformer cache within each pair,
+reversed the API loading order and tested both worker modules. Across 160
+balanced four-batch blocks per stack, the median paired difference was
+−0.007 ms and −0.011 ms respectively. The isolated API comparison showed
+no consistent slowdown. Small changes in the full-call medians remain
+within the variation observed on this machine.
+
+## Version 0.1.17 · Polygon scheduling
+
+With four available thread slots and more than 100,000 coordinates, the
+caller selects a fixed horizontal operation for eligible 2D polygons. Each
+worker builds a private forward transformer from that definition. For iterative
+repair, three workers project disjoint ranges into a preallocated object array.
+The caller processes invalid positions in row order as each range becomes
+available. It creates the inverse only for the first repair. Projection and
+validation failures can replay serially to preserve the earliest diagnostic.
+
+Both local wheels ran in one Python process per stack on the Windows machine
+described below. Seed 20261128, EPSG:6677 to 4326, 123 coordinates per crown.
+There were 13 invalid projections per 1,000-row fixture and 156 per 10,000-row
+fixture. Each method had one warm-up and seven shuffled timed calls. The
+timings include pool creation, transformer setup, assembly and shutdown.
+The per-thread CRS cache on the caller is warm. Input generation, verification
+and tracing were outside those intervals. Each result matched 0.1.16 serial WKB.
+
+| PROJ | Rows | Repair | Serial ms, old → new | Four slots ms, old → new | Four slots peak MiB, old → new |
+|---|---:|---|---:|---:|---:|
+| 9.8.1 | 1,000 | Off | 19.50 → 19.40 | 29.01 → 9.48 | 2.004 → 1.054 |
+| 9.8.1 | 1,000 | Iterative | 39.31 → 38.90 | 53.28 → 23.76 | 1.511 → 0.837 |
+| 9.8.1 | 10,000 | Off | 193.99 → 192.81 | 85.13 → 72.20 | 5.487 → 5.380 |
+| 9.8.1 | 10,000 | Iterative | 399.13 → 404.76 | 186.71 → 177.50 | 5.000 → 4.226 |
+| 9.9.0 | 1,000 | Off | 19.70 → 19.58 | 83.60 → 9.84 | 1.051 → 1.052 |
+| 9.9.0 | 1,000 | Iterative | 40.43 → 39.51 | 162.48 → 24.35 | 1.096 → 0.826 |
+| 9.9.0 | 10,000 | Off | 195.80 → 193.22 | 90.56 → 71.80 | 5.506 → 5.364 |
+| 9.9.0 | 10,000 | Iterative | 408.73 → 406.62 | 199.46 → 181.50 | 4.999 → 4.220 |
+
+All values are medians. Peak memory uses five additional tracemalloc calls
+per method and excludes native-only allocations. The 1,000-row ordinary
+peak on 9.9.0 was essentially unchanged. In a separate 16-slice experiment,
+10,000 crowns peaked near 10.04 MiB without repair and 7.71 MiB with repair.
+Keeping 32 slices for at least 10,000 rows and one million coordinates
+reduced both peaks. Smaller eligible layers use up to 16 slices.
+
+### Correctness and limits
+
+On both stacks we compared the two wheels on six private layers, 461 features
+and four destinations. Serial, four requested threads and four requested
+processes matched for all 1,844 ordinary and 1,844 repaired outputs, including
+CRS, attributes and index order. All 929 invalid projections became valid.
+The other 915 retained their ordinary WKB. Only one layer exceeded the default
+cutoff. A second comparison disabled the cutoff in the candidate so smaller
+eligible layers exercised the polygon path as well. Across ordinary and
+iterative calls combined, the polygon path processed 1,440 rows under the
+default policy and 3,046 with the cutoff disabled. Both comparisons had zero
+WKB differences. No private coordinates are included.
+
+The new schedule only applies with four available thread slots. It retains
+the existing projection and repair kernels. Tests cover input-order failures
+within and across slices, mixed XY/XYZ rings, late grid changes, cached
+transformers, process parity and failure before in-place commit. A failed
+batch can incur the cost of a serial replay. These timings describe successful
+calls on one Windows host. Results for other hardware and dense repairs may
+differ.
+
+The [full table](../benchmarks/polygon_threads.csv) includes quartiles and
+serial peaks. Run the following with actual wheel paths and PROJ_NETWORK=OFF.
+The benchmark loads the trusted wheel sources under distinct package names.
+
+```console
+python benchmarks/polygon_threads.py --wheels BASELINE.whl CANDIDATE.whl --out paired.json
+```
+
+## Version 0.1.16 · Automatic scheduling
+
+For a call requesting multiple workers, the extension runs serially through
+100,000 coordinates inclusive. It counts coordinate tuples in the active
+geometry array before starting a pool. It reuses the counts to divide larger
+inputs. This applies to threads and spawned processes, with or without repair.
+
+### Choosing the cutoff
+
+We compared 0.1.15 with one and four threads on Windows 11, Ryzen 7 5700X,
+GeoPandas [8619b6820b](https://github.com/geopandas/geopandas/commit/8619b6820b5352503ae1a4e0a308d18277661c7b),
+pyproj 3.8.0, Shapely 2.2.0 and NumPy 2.5.5. Two builds used Python 3.12.10
+with PROJ 9.8.1 and Python 3.12.16 with PROJ 9.9.0. The builds also differ in
+packaging. Each build covered three EPSG pairs (4326 to 3857, 4326 to 32654,
+6677 to 4326), five geometry types (Point, MultiPoint, LineString, Polygon,
+MultiPolygon) and four coordinate counts (20k, 50k, 100k, 200k).
+
+For each cutoff, select the serial median at or below the limit and the
+four-thread median above it. Count each of the 120 cases once if that choice
+took over 110% of the faster median. These estimates use five timed calls per
+method after warm-up, with repair off. They exclude the new counting cost on
+the serial route. The separate wheel comparison below includes it.
+
+| Serial through | PROJ 9.8.1 | PROJ 9.9.0 | Total over 110% |
+|---:|---:|---:|---:|
+| Always four threads | 36 | 46 | 82 |
+| 20,000 | 21 | 31 | 52 |
+| 50,000 | 8 | 16 | 24 |
+| **100,000** | **6** | **5** | **11** |
+| 200,000 | 15 | 4 | 19 |
+
+The cutoff balances these particular cases. It can give up a speedup for UTM
+polygons at 100k and still start an expensive pool for JGD2011 at 200k.
+Other CPUs, thread counts, spawn costs and repair densities may call for
+different limits. In 0.1.16, serial execution won for the 1,000 crowns below.
+
+### Release comparison
+
+Both wheels ran on the same inputs in shuffled order. Values are median
+milliseconds for `n_jobs=4` over seven calls per wheel after one warm-up.
+Timing includes scheduling, pool startup, output assembly and teardown.
+Every call was checked against 0.1.15 serial WKB, and ordinary output against
+the unmodified GeoPandas checkout. Input WKB was checked after each workload.
+
+| Workload | Coordinates | PROJ 9.8.1, 0.1.15 → 0.1.16 | PROJ 9.9.0, 0.1.15 → 0.1.16 |
+|---|---:|---:|---:|
+| Points, 4326 → 3857 | 20,000 | 18.42 → 9.57 | 22.67 → 10.05 |
+| Points, 4326 → 32654 | 20,000 | 20.64 → 11.15 | 22.45 → 11.23 |
+| Points, 6677 → 4326 | 20,000 | 35.07 → 10.98 | 96.20 → 12.51 |
+| 5,000 XYZ MultiPoints, 6677 → 4326 | 10,000 | 29.33 → 6.18 | 90.49 → 6.82 |
+| 1,000 crowns, 6677 → 4326 | 123,000 | 32.50 → 32.91 | 94.91 → 94.36 |
+| 10,000 crowns, 6677 → 4326 | 1,230,000 | 83.11 → 86.26 | 86.59 → 88.02 |
+| Same, with iterative repair | 1,230,000 | 185.02 → 187.51 | 200.64 → 196.85 |
+
+All 60 comparisons at 20k and 50k improved. At 100k, 27 of 30 improved.
+Above the cutoff the 10,000-crown workload still uses the previous scheduling
+strategy. Its new serial repair medians were 400.53 and 394.88 ms.
+
+We also replayed the upstream ASV 20,000-point fixture with the two wheels
+and integer EPSG codes (4326 → 32610). At four requested workers, median
+time fell from 20.20 to 12.10 ms and from 27.11 to 13.02 ms, respectively.
+The same points with legacy `+init` syntax took 85.66 → 12.46 ms and
+104.16 → 12.80 ms. The separate upstream scheduling prototype is described
+in the [discussion notes](upstream.md).
+
+On six private layers (461 features and four targets each), both builds
+matched the baseline for all 1,844 ordinary outputs and all 1,844 iterative
+outputs. We requested serial execution, four threads and four processes.
+One layer exceeded the cutoff. All 929 invalid projections became valid,
+and the other 915 retained their ordinary WKB. Only totals are reported.
+
+The [synthetic measurements](../benchmarks/scheduling.csv) include quartiles and sample
+counts. To reproduce, use the same GeoPandas environment for both wheels,
+set PROJ_NETWORK=OFF and substitute the paths to the two built wheels.
+Run each command separately, without other benchmarks running.
+
+```console
+python benchmarks/scheduling.py --wheels OLD.whl --repeats 5 --out calibrate.json
+python benchmarks/scheduling.py --wheels OLD.whl NEW.whl --repeats 7 --out compare.json
+```
+
+Use the original wheel filenames, which carry the version numbers.
 
 ## Version 0.1.14 · Single-coordinate batches
 

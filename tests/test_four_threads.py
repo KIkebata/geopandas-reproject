@@ -75,10 +75,11 @@ def test_custom_transverse_mercator_precision():
         xy = expected
 
 
-def test_large_thread_calls_select_once_and_use_separate_repair_locks(monkeypatch):
+def test_large_mixed_calls_select_once_and_use_separate_repair_locks(monkeypatch):
     circle = shapely.buffer(Point(-10000, -35000), 1, quad_segs=32)
     geoms = np.full(10_000, circle, dtype=object)
     geoms[::311] = narrow()
+    geoms[1] = Point(-10000, -35000)  # General path still uses a per-call lock.
     frame = gpd.GeoDataFrame(geometry=geoms, crs=6677, index=["tree"] * len(geoms))
     expected = to_crs(frame, 4326, repair_method="iterative").geometry.to_wkb()
     ordinary = frame.to_crs(4326).geometry.to_wkb()
@@ -135,7 +136,7 @@ def test_large_thread_calls_select_once_and_use_separate_repair_locks(monkeypatc
 
 
 @pytest.mark.filterwarnings("error::DeprecationWarning")
-def test_mixed_dimensions_skip_shared_operations(monkeypatch):
+def test_mixed_dimensions_skip_shared_operations(monkeypatch, exercise_workers):
     monkeypatch.setattr(api, "_large_thread_call", lambda *args: True)
 
     def reject(*args):

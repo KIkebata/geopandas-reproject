@@ -32,7 +32,7 @@
          epsg : int, optional if `crs` is specified
              EPSG code specifying output projection.
 +        n_jobs : int, default 1
-+            Positive worker count, or -1 for all available CPUs.
++            Worker limit (-1 for all CPUs). Run serially up to 100,000 coordinates.
 +        backend : {"threads", "processes"}, default "threads"
 +            Transform complete features using threads or spawn-based processes.
 +        repair_method : {None, "iterative"}, default None
@@ -155,7 +155,7 @@
 -            place.
 +            place. Apply an in-place update only after every feature succeeds.
 +        n_jobs : int, default 1
-+            Positive worker count, or -1 for all available CPUs.
++            Worker limit (-1 for all CPUs). Run serially up to 100,000 coordinates.
 +        backend : {"threads", "processes"}, default "threads"
 +            Transform complete features using threads or spawn-based processes.
 +        repair_method : {None, "iterative"}, default None

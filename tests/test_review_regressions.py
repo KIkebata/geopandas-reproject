@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pandas as pd
 import pytest
 
 import geopandas as gpd
@@ -12,6 +13,7 @@ from pyproj import CRS, Transformer
 from shapely.geometry import (
     GeometryCollection,
     LinearRing,
+    LineString,
     MultiPolygon,
     Point,
     Polygon,
@@ -22,9 +24,51 @@ from geopandas_reproject._lattice import _max_shift
 
 
 @pytest.fixture(params=[(1, "threads"), (2, "threads"), (2, "processes")])
-def workers(request):
+def workers(request, exercise_workers):
     jobs, backend = request.param
     return {"n_jobs": jobs, "backend": backend}
+
+
+@pytest.mark.parametrize(
+    "index,expected",
+    [
+        (pd.Index([0, 1], dtype="int64"), "1"),
+        (pd.Index([1.25, 3.5]), "3.5"),
+        (pd.MultiIndex.from_tuples([("a", 42), ("b", 34)]), "('b', 34)"),
+    ],
+)
+def test_numeric_index_in_error(workers, index, expected):
+    layer = gpd.GeoSeries([Point(0, 0), Point(5, 100)], crs=4326, index=index)
+    with pytest.raises(ValueError) as err:
+        to_crs(layer, 3857, **workers)
+    assert str(err.value) == (
+        f"Geometry at position 1 (index {expected}): non-finite projected XY"
+    )
+
+
+def test_numpy_scalar_repair_boundary(workers):
+    line = LineString([(0, 0), (1e-10, 0)])
+    layer = gpd.GeoSeries([Point(), line], crs=6677, index=[10, 20])
+    raw = to_crs(layer, 4326)
+    assert not raw.iat[1].is_valid
+    # The first valid displacement is between adjacent float32 limits.
+    lower = np.float32(2.56260612729875e-9)
+    upper = np.nextafter(lower, np.float32(np.inf))
+    options = {"repair_method": "iterative"}
+    for limit in (float(lower), lower):
+        with pytest.raises(ValueError) as err:
+            to_crs(layer, 4326, max_shift_m=limit, **options, **workers)
+        assert str(err.value) == (
+            "Geometry at position 1 (index 20): "
+            "a valid LineString could not be reached within max_shift_m"
+        )
+    result = to_crs(layer, 4326, max_shift_m=upper, **options, **workers)
+    reference = to_crs(layer, 4326, max_shift_m=float(upper), **options)
+    assert result.to_wkb().equals(reference.to_wkb())
+    assert result.iat[1].is_valid
+    before, after = (shapely.get_coordinates(s.iat[1]) for s in (raw, result))
+    shift = float(max(result.crs.get_geod().inv(*before.T, *after.T)[2]))
+    assert float(lower) < shift <= float(upper)
 
 
 @pytest.mark.parametrize("method", [None, "iterative"])
@@ -243,7 +287,7 @@ def test_windows_affinity_groups(group_ids, mask, expected):
 
 
 @pytest.mark.parametrize("backend,expected", [("threads", 96), ("processes", 61)])
-def test_windows_worker_selection(monkeypatch, backend, expected):
+def test_windows_worker_selection(monkeypatch, backend, expected, exercise_workers):
     sizes = []
 
     def pool(count, **kwargs):

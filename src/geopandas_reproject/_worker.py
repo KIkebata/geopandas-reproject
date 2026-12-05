@@ -4,6 +4,7 @@ import os
 import struct
 import threading
 from _thread import LockType
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
@@ -14,8 +15,16 @@ import shapely
 from pyproj import CRS, Transformer, datadir, network
 from pyproj.exceptions import ProjError
 
+from ._operation import _static_xy, static_horizontal
 from ._repair import repair_geometry, validate_input
-from ._typing import FloatArray, GridConfig, ObjectArray, OperationPair, RepairMethod
+from ._typing import (
+    FloatArray,
+    GridConfig,
+    IndexArray,
+    ObjectArray,
+    OperationPair,
+    RepairMethod,
+)
 
 
 class FeatureError(ValueError):
@@ -93,6 +102,17 @@ def configure_process(config: GridConfig) -> None:
             setter(user_directory)
 
 
+def _check_config(config: GridConfig) -> None:
+    """Verify live grid settings even when reusing a cached transformer."""
+    current = grid_config()
+    if current[1] != config[1]:
+        raise UserGridMismatch("worker PROJ user grid directory differs from parent")
+    if current != config:
+        raise RuntimeError(
+            "Worker PROJ grid directories or network setting differ from parent"
+        )
+
+
 def _transformers(
     source: str, target: str, config: GridConfig, definitions: OperationPair | None
 ) -> tuple[CRS, CRS, Transformer | None]:
@@ -126,15 +146,7 @@ def _transformers(
         If the worker's PROJ settings differ from ``config``.
     """
     key = (source, target, config, definitions)
-    # Check live settings even on cache hits. A worker context can outlive a
-    # change made by the caller or lack a setter for the user grid directory.
-    current = grid_config()
-    if current[1] != config[1]:
-        raise UserGridMismatch("worker PROJ user grid directory differs from parent")
-    if current != config:
-        raise RuntimeError(
-            "Worker PROJ grid directories or network setting differ from parent"
-        )
+    _check_config(config)
     if getattr(_local, "key", None) != key:
         src, dst = CRS(source), CRS(target)
         forward = None
@@ -279,7 +291,7 @@ def _project_batch(
         geoms = data[positions]
         xy = shapely.get_coordinates(geoms, include_z=three_d)
         if three_d and np.isnan(xy[:, 2]).any():
-            ends = np.cumsum(shapely.get_num_coordinates(geoms))
+            ends = np.cumsum(shapely.get_num_coordinates(geoms), dtype=np.intp)
             owners = np.unique(
                 ends.searchsorted(np.flatnonzero(np.isnan(xy[:, 2])), side="right")
             )
@@ -310,7 +322,9 @@ def _project_batch(
                 path = ""
                 while hasattr(geom, "geoms"):
                     members = np.asarray(geom.geoms, dtype=object)
-                    counts = np.cumsum(shapely.get_num_coordinates(members))
+                    counts = np.cumsum(
+                        shapely.get_num_coordinates(members), dtype=np.intp
+                    )
                     part = int(counts.searchsorted(offset, side="right"))
                     if part:
                         # A finite prefix may still fail when GEOS builds a ring.
@@ -341,11 +355,11 @@ def _project_batch(
             if counts.min() >= 4:
                 offsets = np.empty(len(geoms) + 1, dtype=np.intp)
                 offsets[0] = 0
-                np.cumsum(counts, out=offsets[1:])
+                np.cumsum(counts, dtype=np.intp, out=offsets[1:])
                 result[positions] = shapely.from_ragged_array(
                     shapely.GeometryType.POLYGON,
                     xy,
-                    (offsets, np.arange(len(geoms) + 1)),
+                    (offsets, np.arange(len(geoms) + 1, dtype=np.intp)),
                 )
                 continue
         if not measured.any():
@@ -353,7 +367,9 @@ def _project_batch(
         else:
             # set_coordinates accepts only XY/XYZ. ISO WKB represents XYM and
             # XYZM unambiguously and copies each measured ordinate as a double.
-            rows = np.repeat(np.arange(len(geoms)), shapely.get_num_coordinates(geoms))
+            rows = np.repeat(
+                np.arange(len(geoms), dtype=np.intp), shapely.get_num_coordinates(geoms)
+            )
             result[positions[~measured]] = shapely.set_coordinates(
                 geoms[~measured], xy[~measured[rows]]
             )
@@ -558,24 +574,178 @@ def _transform_rows(
         candidates = result[positions]
         bad = positions[~shapely.is_valid(candidates) | shapely.is_empty(candidates)]
         if bad.size:
-            if _local.reverse is None:
-                _local.reverse = (
-                    Transformer.from_pipeline(definitions[1])
-                    if definitions
-                    else Transformer.from_crs(dst, src, always_xy=True)
+            _repair_rows(
+                data,
+                result,
+                bad,
+                start,
+                src,
+                dst,
+                forward,
+                limit,
+                definitions,
+                repair_lock,
+            )
+    return result
+
+
+def _repair_rows(
+    data: ObjectArray,
+    result: ObjectArray,
+    bad: IndexArray,
+    start: int,
+    src: CRS,
+    dst: CRS,
+    forward: Transformer,
+    limit: float,
+    definitions: OperationPair | None = None,
+    repair_lock: LockType | None = None,
+) -> None:
+    """Repair selected rows in place using this thread's matched transformer pair.
+
+    Parameters
+    ----------
+    data, result : ndarray of object
+        Source and projected geometries in the same row order.
+    bad : ndarray of int
+        Nonempty ordered positions relative to these arrays.
+    start : int
+        Global row offset of the arrays, used for diagnostics.
+    src, dst : pyproj.CRS
+        Source and target horizontal coordinate systems.
+    forward : pyproj.Transformer
+        Forward XY transformer from the active thread-local cache entry.
+    limit : float
+        Per-vertex displacement bound in metres.
+    definitions : tuple of str or None
+        Optional fixed operations for workers using the general chunk path.
+    repair_lock : lock or None
+        Optional serialization of repairs on the general chunk path.
+    """
+    if _local.reverse is None:
+        _local.reverse = (
+            Transformer.from_pipeline(definitions[1])
+            if definitions
+            else Transformer.from_crs(dst, src, always_xy=True)
+        )
+    for pos in bad:
+        try:
+            with repair_lock if repair_lock is not None else nullcontext():
+                result[pos] = repair_geometry(
+                    data.item(int(pos)),
+                    result.item(int(pos)),
+                    src,
+                    dst,
+                    forward,
+                    _local.reverse,
+                    limit,
                 )
-            for pos in bad:
-                try:
-                    with repair_lock if repair_lock is not None else nullcontext():
-                        result[pos] = repair_geometry(
-                            data.item(int(pos)),
-                            result.item(int(pos)),
-                            src,
-                            dst,
-                            forward,
-                            _local.reverse,
-                            limit,
-                        )
-                except ValueError as exc:
-                    raise FeatureError(int(start + pos), exc) from exc
+        except ValueError as exc:
+            raise FeatureError(int(start + pos), exc) from exc
+
+
+def polygon_plan(
+    data: ObjectArray, src: CRS, dst: CRS, config: GridConfig
+) -> tuple[CRS, CRS, Transformer] | None:
+    """Select a fixed forward operation for a homogeneous XY polygon layer.
+
+    Parameters
+    ----------
+    data : ndarray of object
+        Original geometry rows before any ring substitutions.
+    src, dst : pyproj.CRS
+        Resolved source and target definitions.
+    config : tuple of (str, str, bool)
+        Expected PROJ data directories and network setting.
+
+    Returns
+    -------
+    tuple or None
+        The caller's cached CRSs and forward transformer, or None to use
+        the general scheduler. No coordinates are sampled to choose an operation.
+    """
+    types = shapely.get_type_id(data)
+    if (
+        not ((types == 3) | (types == 6)).all()
+        or shapely.is_empty(data).any()
+        or (shapely.get_coordinate_dimension(data) != 2).any()
+        or not static_horizontal(src, dst)
+    ):
+        return None
+    a, b, forward = _transformers(src.srs, dst.srs, config, None)
+    if forward is None or not _static_xy(forward.definition):
+        return None
+    return a, b, forward
+
+
+class _ReplayPolygons(Exception):
+    """Resolve overlapping validation and projection errors in serial order."""
+
+
+def transform_polygons(
+    data: ObjectArray,
+    slices: list[tuple[np.intp, np.intp]],
+    plan: tuple[CRS, CRS, Transformer],
+    config: GridConfig,
+    repair: RepairMethod,
+    limit: float,
+) -> ObjectArray:
+    """Project disjoint XY polygon slices and repair in input order on the caller.
+
+    Parameters
+    ----------
+    data : ndarray of object
+        Nonempty 2D polygons or multipolygons in source coordinates.
+    slices : list of tuple
+        Disjoint half-open ranges covering the array in row order.
+    plan : tuple
+        Source and target CRSs and the caller's forward XY transformer.
+        Only the forward definition is passed to worker-local transformers.
+    config : tuple of (str, str, bool)
+        PROJ directories and network flag captured by the caller.
+    repair : {None, "iterative"}
+        Reserve one of four slots for ordered repairs when requested.
+    limit : float
+        Maximum displacement in metres for each repaired vertex.
+
+    Returns
+    -------
+    ndarray of object
+        Projected rows in input order. A failed batch is replayed serially
+        so an earlier repair failure takes precedence over a later bad input.
+    """
+    src, dst, forward = plan
+    definition = forward.definition
+    state = threading.local()
+    result = np.empty_like(data)
+
+    def project(bounds: tuple[np.intp, np.intp]) -> IndexArray | None:
+        lo, hi = bounds
+        block = data[lo:hi]
+        _check_config(config)
+        try:
+            if not hasattr(state, "forward"):
+                state.forward = Transformer.from_pipeline(definition)
+            if repair and not shapely.is_valid(block).all():
+                raise _ReplayPolygons
+            projected = _project(block, state.forward, int(lo))
+        except (FeatureError, ProjError, shapely.errors.GEOSException) as exc:
+            raise _ReplayPolygons from exc
+        result[lo:hi] = projected
+        if repair:
+            bad = ~shapely.is_valid(projected) | shapely.is_empty(projected)
+            return np.flatnonzero(bad) + lo
+        return None
+
+    count = min(3 if repair else 4, len(slices))
+    try:
+        with ThreadPoolExecutor(count) as pool:
+            # map yields in submission order even if later slices finish first.
+            for bad in pool.map(project, slices):
+                if bad is not None and bad.size:
+                    _check_config(config)
+                    _repair_rows(data, result, bad, 0, src, dst, forward, limit)
+    except _ReplayPolygons:
+        return transform_chunk(data, 0, src.srs, dst.srs, config, repair, limit, False)
+    _check_config(config)
     return result

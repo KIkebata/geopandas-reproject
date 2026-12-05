@@ -14,13 +14,34 @@ Run the following from a checkout or an extracted source distribution.
 python -m pip install .
 ```
 
-Alternatively, install the [v0.1.15 release](https://github.com/KIkebata/geopandas-reproject/releases/tag/v0.1.15) directly.
+To keep NumPy 1.x, specify its upper bound in the same installation command.
+The resolver can then select GeoPandas 1.1.3 and compatible pandas and Shapely
+versions. For an existing environment, check the proposed changes with
+`--dry-run` first.
 
 ```console
-python -m pip install https://github.com/KIkebata/geopandas-reproject/releases/download/v0.1.15/geopandas_reproject-0.1.15-py3-none-any.whl
+python -m pip install "numpy<2" .
+python -m pip check
 ```
 
-On Python 3.10, pip selects GeoPandas 1.1.3 or later in the 1.1 series. On Python 3.11 and later it selects GeoPandas 1.2.x. The wheel includes inline type annotations and a `py.typed` marker.
+| Python | NumPy 1.x | NumPy 2.x |
+|---|---|---|
+| 3.10 | 1.24–1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 |
+| 3.11 | 1.24–1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 or 1.2.x |
+| 3.12 | 1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 or 1.2.x |
+| 3.13+ | Unavailable | GeoPandas 1.2.x |
+
+Version 0.1.19 requires pandas 2.2.2 or later for binary compatibility with
+NumPy 1.x and 2.x. GeoPandas 1.2 requires NumPy 2. For NumPy 1.24 or 1.25, pip can select
+Shapely 2.1.x. Use compatible wheels for your Python version and platform.
+NumPy 1.x support starts with 0.1.18. The [v0.1.15 release](https://github.com/KIkebata/geopandas-reproject/releases/tag/v0.1.15)
+requires NumPy 2. The wheel includes inline type annotations and a `py.typed` marker.
+
+On Windows, the 0.1.18 wheel was checked with Python 3.10 / NumPy 1.24.0,
+3.11 / 1.25.2 and 3.12 / 1.26.4. For each Python version, ordinary and
+repaired WKB matched the corresponding 0.1.17 NumPy 2.x environment on
+1,844 private cases. Each comparison used the same PROJ and Shapely versions
+on both sides. The input layers are excluded from the distribution.
 
 ```python
 import geopandas as gpd
@@ -39,15 +60,19 @@ assert wgs84.crs.to_epsg() == 4326 and wgs84.is_valid.all()
 | Keyword | Default | Behavior |
 |---|---|---|
 | `crs` or `epsg` | required | Same target CRS conventions as GeoPandas. |
-| `n_jobs` | `1` | Positive worker count or `-1` for available CPUs. |
+| `n_jobs` | `1` | Maximum workers, or `-1` for available CPUs. |
 | `backend` | `"threads"` | Standard Python threads or `"processes"` with spawn. |
 | `repair_method` | `None` | `"iterative"` checks line and polygon inputs and repairs invalid projections. |
 | `max_shift_m` | `1e-6` | Bound on source adjustments and displacement relative to the ordinary output, in local metres. |
 | `inplace` | `False` | GeoDataFrame only. Updates its active geometry after all chunks succeed and returns None. |
 
-With `n_jobs` alone the package parallelizes ordinary conversion. Chunks contain consecutive complete features, balanced by coordinate count. Results are assembled by position, including duplicate index labels. Parallel workers report a row-specific error if finite source XY becomes non-finite in the output.
+Starting in 0.1.16, both backends use the calling thread for **100,000 coordinates or fewer**, including calls with iterative repair. This avoids pool startup and per-worker transformer initialization on small layers. The count covers the active geometry only. It includes ring closures, holes and collection members. Missing and empty geometries contribute zero. A single row always stays together, regardless of size.
 
-On 10,000 synthetic crowns with 156 iterative repairs, version 0.1.14 took **142–155 ms with four threads** on two Windows installations, **2.59–2.84× faster than serial repair**. Reusing the coordinate buffer keeps peak traced allocations near 38 MiB in serial and 5 MiB with four threads. The tuned schedule requires exactly four thread workers, at least 10,000 features and at least 1,000,000 coordinates. It limits concurrent iterative repairs to one to reduce contention. Other worker counts and spawned processes use independent solvers and worker-local transformers. For smaller layers with many repairs, use `n_jobs=1`. [Timing, memory and workload](docs/performance.md)
+Above the cutoff, requesting multiple workers enables parallel conversion. Chunks contain consecutive complete features, balanced by coordinate count. Results are assembled by position, including duplicate index labels. A row-specific error identifies finite source XY that became non-finite in the output. The cutoff is a heuristic. Startup costs vary by CRS, machine and backend. Use `n_jobs=1` to force serial execution.
+
+With four available thread slots, version 0.1.17 selects the forward operation once for nonempty 2D Polygon and MultiPolygon arrays when the operation is fixed and grid-free. Each worker creates its own transformer from that definition. Ordinary projection uses up to four workers. Iterative repair uses up to three workers and the calling thread, which repairs invalid rows in order while projection continues. The reverse transformer is created only when needed.
+
+The polygon path uses up to 16 slices, increasing to 32 at 10,000 rows and one million coordinates. Layers with missing, empty or mixed-dimensional rows, operations that require grids or depend on position, other thread counts and spawned processes retain the general scheduler. On two Windows builds, 1,000 synthetic crowns with 13 repairs took **23.8–24.3 ms** with four slots and **38.9–39.5 ms** serially. [Timing, memory and workload](docs/performance.md)
 
 Iterative repair accepts valid 2D lines and polygons in horizontal 2D CRSs, including MultiLineString, MultiPolygon and nested GeometryCollection members. When projection collapses an entire LineString to one XY, the solver expands the original vertices about the centre of their bounding box in local metres. It checks both displacement limits and inverse validity. Vertex order, repeated vertices and closure are preserved. A valid line that crosses itself keeps its ordinary coordinates. A short segment that collapses inside an otherwise valid line also keeps its ordinary projection.
 
@@ -72,7 +97,7 @@ if __name__ == "__main__":
     main()
 ```
 
-Each call includes pool startup and teardown. Spawned workers also incur geometry transfer and separate runtimes. Workers inherit the parent's PROJ search paths and network setting. If a worker has a different PROJ user grid directory, the call warns and attempts the transformation again in the calling thread. [Time and memory measurements](docs/performance.md)
+Each parallel call includes pool startup and teardown. Spawned workers also incur geometry transfer and separate runtimes. Workers inherit the parent's PROJ search paths and network setting. If a worker has a different PROJ user grid directory, the call warns and attempts the transformation again in the calling thread. [Time and memory measurements](docs/performance.md)
 
 Relative grid paths such as `./shift.gsb` resolve against the working directory at the time of the call. Bare names use the configured PROJ search paths. For local grids, the output CRS records the resolved paths, including grids in embedded PROJ pipelines. Saving that CRS alongside the geometry lets an inverse transformation use the same files after a directory change. Keep the referenced files available. If a resolved path contains a comma, the package copies the grid into a content-addressed cache because PROJ uses commas to separate grid names. The default cache is `geopandas-reproject` inside the PROJ user data directory. Set `GEOPANDAS_REPROJECT_GRID_CACHE` to choose a writable, comma-free cache directory. Keep those copies for as long as saved CRSs refer to them.
 
@@ -91,10 +116,10 @@ wgs84 = ddf.map_partitions(
 
 ### Optional GeoPandas method patch
 
-The patches forward extension arguments from GeoDataFrame and GeoSeries to this package. Install the independent package first. From the package repository in PowerShell, select the patch matching the official release for your Python:
+The patches forward extension arguments from GeoDataFrame and GeoSeries to this package. Install the independent package first. From the package repository in PowerShell, select the patch target from the installed GeoPandas series.
 
 ```powershell
-$tag = python -c "import sys; print('1.1.3' if sys.version_info[:2] == (3, 10) else '1.2.0')"
+$tag = python -c "import geopandas as g; print('1.1.3' if g.__version__.startswith('1.1.') else '1.2.0')"
 $patchFile = (Resolve-Path "patches/geopandas-$tag.patch").Path
 git clone --depth 1 --branch "v$tag" https://github.com/geopandas/geopandas.git "geopandas-v$tag"
 git -C "geopandas-v$tag" apply --check $patchFile
@@ -108,10 +133,11 @@ Then use `crowns.to_crs(epsg=4326, n_jobs=4, repair_method="iterative")`. Both p
 ## Check the public API
 
 Install the test and quality extras in an environment with the official patch
-target for that Python version. Run these commands from the repository root.
+target. For NumPy 1.x use `python -m pip install -e ".[test,quality]" "numpy<2" "geopandas==1.1.3"`
+in place of the first command below. Run these commands from the repository root.
 
 ```console
-python -m pip install -e ".[test,quality]" "geopandas==1.1.3; python_version < '3.11'" "geopandas==1.2.0; python_version >= '3.11'"
+python -m pip install -e ".[test,quality]" "numpy>=2,<3" "geopandas==1.1.3; python_version < '3.11'" "geopandas==1.2.0; python_version >= '3.11'"
 python -m pytest -q
 ruff check src tests benchmarks
 ruff format --check src tests benchmarks

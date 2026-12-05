@@ -35,7 +35,7 @@ def geopandas_reference(obj, target):
 @pytest.mark.parametrize(
     "backend,jobs", [("threads", 1), ("threads", 2), ("processes", 2)]
 )
-def test_repair_and_metadata(backend, jobs):
+def test_repair_and_metadata(backend, jobs, exercise_workers):
     crown = narrow()
     square = box(-10007, -35007, -10006, -35006)
     part = MultiPolygon([square, crown])
@@ -86,7 +86,7 @@ def test_repair_and_metadata(backend, jobs):
 
 
 @pytest.mark.parametrize("backend", ["threads", "processes"])
-def test_atomic_failure_and_grid_settings(backend, tmp_path):
+def test_atomic_failure_and_grid_settings(backend, tmp_path, exercise_workers):
     from pyproj import datadir, network
 
     before = datadir.get_data_dir()
@@ -130,6 +130,10 @@ def test_atomic_failure_and_grid_settings(backend, tmp_path):
         {"backend": "fork"},
         {"repair_method": "buffer"},
         {"repair_method": "iterative", "max_shift_m": float("nan")},
+        {"repair_method": "iterative", "max_shift_m": np.float32(np.inf)},
+        {"repair_method": "iterative", "max_shift_m": np.float16(-1)},
+        {"repair_method": "iterative", "max_shift_m": 10**400},
+        {"repair_method": "iterative", "max_shift_m": "1e-6"},
     ],
 )
 def test_invalid_options(kwargs):

@@ -14,7 +14,7 @@ from geopandas_reproject import to_crs
 
 
 @pytest.fixture(params=[(1, "threads"), (2, "threads"), (2, "processes")])
-def mode(request):
+def mode(request, exercise_workers):
     jobs, backend = request.param
     return {"n_jobs": jobs, "backend": backend}
 

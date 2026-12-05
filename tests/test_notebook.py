@@ -12,6 +12,12 @@ def test_real_kernel(tmp_path):
     pytest.importorskip("ipykernel")
     from jupyter_client import KernelManager
 
+    if sys.platform == "win32":
+        # ZMQ needs add_reader. Avoid a fallback selector thread at shutdown.
+        from jupyter_core.utils import ensure_event_loop
+
+        ensure_event_loop(prefer_selector_loop=True)
+
     km = KernelManager(
         kernel_name="python3", connection_file=str(tmp_path / "kernel.json")
     )
@@ -34,7 +40,7 @@ def test_real_kernel(tmp_path):
             import geopandas as gpd
             from shapely.geometry import box
             from geopandas_reproject import to_crs
-            frame = gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)] * 5, crs=4326)
+            frame = gpd.GeoDataFrame(geometry=[box(0, 0, 1, 1)] * 20_001, crs=4326)
             for backend in ("threads", "processes", "threads"):
                 out = to_crs(
                     frame, 3857, n_jobs=2, backend=backend, repair_method="iterative"

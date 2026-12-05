@@ -18,6 +18,8 @@ from shapely.geometry import (
 
 from geopandas_reproject import to_crs
 
+pytestmark = pytest.mark.usefixtures("exercise_workers")
+
 
 def tiny_line():
     """Return distinct source XYs which round to one longitude at the origin."""
