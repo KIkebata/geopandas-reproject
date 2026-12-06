@@ -26,6 +26,9 @@ def test_patch_on_official_tag(tmp_path):
             cwd=tmp_path,
             check=True,
         )
+    # Without the PEP 561 marker type checkers can prefer upstream stubs,
+    # which do not include the extra keywords on the patched methods.
+    assert (tmp_path / "geopandas" / "py.typed").is_file()
     code = """
 import geopandas as gpd
 import doctest
