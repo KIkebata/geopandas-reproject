@@ -1,0 +1,259 @@
+--- a/geopandas/geoseries.py
++++ b/geopandas/geoseries.py
+@@ -2,7 +2,7 @@
+ 
+ import typing
+ import warnings
+-from typing import Any
++from typing import Any, Literal
+ 
+ import numpy as np
+ import pandas as pd
+@@ -1171,7 +1171,16 @@
+         result.array.crs = crs
+         return result
+ 
+-    def to_crs(self, crs: Any | None = None, epsg: int | None = None) -> GeoSeries:
++    def to_crs(
++        self,
++        crs: Any | None = None,
++        epsg: int | None = None,
++        *,
++        n_jobs: int = 1,
++        backend: Literal["threads", "processes"] = "threads",
++        repair_method: Literal["iterative"] | None = None,
++        max_shift_m: float = 1e-6,
++    ) -> GeoSeries:
+         """Return a ``GeoSeries`` with all geometries transformed to a new
+         coordinate reference system.
+ 
+@@ -1193,10 +1202,26 @@
+             such as an authority string (eg "EPSG:4326") or a WKT string.
+         epsg : int, optional if `crs` is specified
+             EPSG code specifying output projection.
++        n_jobs : int, default 1
++            Worker limit (-1 for all CPUs). Run serially up to 100,000 coordinates.
++        backend : {"threads", "processes"}, default "threads"
++            Transform complete features using threads or spawn-based processes.
++        repair_method : {None, "iterative"}, default None
++            Repair invalid projections of valid 2D lines and polygons, including
++            nested collection members, in horizontal 2D coordinate systems.
++        max_shift_m : float, default 1e-6
++            Upper bound in local metres on both the source vertex adjustment and
++            the displacement from the ordinary projected vertex in the target CRS.
+ 
+         Returns
+         -------
+         GeoSeries
++
++        Raises
++        ------
++        ValueError
++            If options are invalid, input validation fails, or a repair exceeds
++            the bound. Feature errors include the original row position and index.
+ 
+         Examples
+         --------
+@@ -1242,13 +1267,25 @@
+         - Ellipsoid: WGS 84
+         - Prime Meridian: Greenwich
+ 
++        >>> result = s.to_crs(4326, n_jobs=2, repair_method="iterative")
++        >>> result.crs.to_epsg()
++        4326
++
+         See Also
+         --------
+         GeoSeries.set_crs : assign CRS
+ 
+         """
+-        return GeoSeries(
+-            self.values.to_crs(crs=crs, epsg=epsg), index=self.index, name=self.name
++        from geopandas_reproject import to_crs
++
++        return to_crs(
++            self,
++            crs=crs,
++            epsg=epsg,
++            n_jobs=n_jobs,
++            backend=backend,
++            repair_method=repair_method,
++            max_shift_m=max_shift_m,
+         )
+ 
+     def estimate_utm_crs(self, datum_name: str = "WGS 84"):
+--- a/geopandas/geodataframe.py
++++ b/geopandas/geodataframe.py
+@@ -1744,6 +1744,11 @@
+         crs: Any | None = ...,
+         epsg: int | None = ...,
+         inplace: Literal[False] = ...,
++        *,
++        n_jobs: int = ...,
++        backend: Literal["threads", "processes"] = ...,
++        repair_method: Literal["iterative"] | None = ...,
++        max_shift_m: float = ...,
+     ) -> GeoDataFrame: ...
+ 
+     @typing.overload
+@@ -1751,14 +1756,50 @@
+         self,
+         crs: Any | None = ...,
+         epsg: int | None = ...,
+-        inplace: Literal[True] = ...,
++        *,
++        inplace: Literal[True],
++        n_jobs: int = ...,
++        backend: Literal["threads", "processes"] = ...,
++        repair_method: Literal["iterative"] | None = ...,
++        max_shift_m: float = ...,
+     ) -> None: ...
++
++    @typing.overload
++    def to_crs(
++        self,
++        crs: Any | None,
++        epsg: int | None,
++        inplace: Literal[True],
++        *,
++        n_jobs: int = ...,
++        backend: Literal["threads", "processes"] = ...,
++        repair_method: Literal["iterative"] | None = ...,
++        max_shift_m: float = ...,
++    ) -> None: ...
++
++    @typing.overload
++    def to_crs(
++        self,
++        crs: Any | None = ...,
++        epsg: int | None = ...,
++        inplace: bool = ...,
++        *,
++        n_jobs: int = ...,
++        backend: Literal["threads", "processes"] = ...,
++        repair_method: Literal["iterative"] | None = ...,
++        max_shift_m: float = ...,
++    ) -> GeoDataFrame | None: ...
+ 
+     def to_crs(
+         self,
+         crs: Any | None = None,
+         epsg: int | None = None,
+         inplace: bool = False,
++        *,
++        n_jobs: int = 1,
++        backend: Literal["threads", "processes"] = "threads",
++        repair_method: Literal["iterative"] | None = None,
++        max_shift_m: float = 1e-6,
+     ) -> GeoDataFrame | None:
+         """Transform geometries to a new coordinate reference system.
+ 
+@@ -1782,11 +1823,28 @@
+             EPSG code specifying output projection.
+         inplace : bool, optional, default: False
+             Whether to return a new GeoDataFrame or do the transformation in
+-            place.
++            place. Apply an in-place update only after every feature succeeds.
++        n_jobs : int, default 1
++            Worker limit (-1 for all CPUs). Run serially up to 100,000 coordinates.
++        backend : {"threads", "processes"}, default "threads"
++            Transform complete features using threads or spawn-based processes.
++        repair_method : {None, "iterative"}, default None
++            Repair invalid projections of valid 2D lines and polygons, including
++            nested collection members, in horizontal 2D coordinate systems.
++        max_shift_m : float, default 1e-6
++            Upper bound in local metres on both the source vertex adjustment and
++            the displacement from the ordinary projected vertex in the target CRS.
+ 
+         Returns
+         -------
+-        GeoDataFrame
++        GeoDataFrame or None
++            A reprojected frame, or None for an in-place update.
++
++        Raises
++        ------
++        ValueError
++            If options are invalid, input validation fails, or a repair exceeds
++            the bound. Feature errors include the original row position and index.
+ 
+         Examples
+         --------
+@@ -1831,18 +1889,26 @@
+         - Ellipsoid: WGS 84
+         - Prime Meridian: Greenwich
+ 
++        >>> result = gdf.to_crs(4326, n_jobs=2, repair_method="iterative")
++        >>> result.crs.to_epsg()
++        4326
++
+         See Also
+         --------
+         GeoDataFrame.set_crs : assign CRS without re-projection
+         """
+-        if inplace:
+-            df = self
+-        else:
+-            df = self.copy()
+-        geom = df.geometry.to_crs(crs=crs, epsg=epsg)
+-        df.geometry = geom
+-        if not inplace:
+-            return df
++        from geopandas_reproject import to_crs
++
++        return to_crs(
++            self,
++            crs=crs,
++            epsg=epsg,
++            n_jobs=n_jobs,
++            backend=backend,
++            repair_method=repair_method,
++            max_shift_m=max_shift_m,
++            inplace=inplace,
++        )
+ 
+     def estimate_utm_crs(self, datum_name: str = "WGS 84") -> CRS:
+         """Return the estimated UTM CRS based on the bounds of the dataset.
+--- /dev/null
++++ b/geopandas/py.typed
+@@ -0,0 +1 @@
++# This build includes inline annotations for the extended to_crs methods.
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -84,6 +84,7 @@
+ 
+ [tool.setuptools.package-data]
+ geopandas = [
++    "py.typed",
+     "tests/data/null_geom.geojson"
+ ]
+ 
+--- a/geopandas/__init__.py
++++ b/geopandas/__init__.py
+@@ -1,18 +1,18 @@
+-from geopandas._config import options
++from geopandas._config import options as options
+ 
+-from geopandas.geoseries import GeoSeries
+-from geopandas.geodataframe import GeoDataFrame
+-from geopandas.array import points_from_xy
++from geopandas.geoseries import GeoSeries as GeoSeries
++from geopandas.geodataframe import GeoDataFrame as GeoDataFrame
++from geopandas.array import points_from_xy as points_from_xy
+ 
+ from geopandas.io.file import _read_file as read_file
+ from geopandas.io.file import _list_layers as list_layers
+ from geopandas.io.arrow import _read_parquet as read_parquet
+ from geopandas.io.arrow import _read_feather as read_feather
+ from geopandas.io.sql import _read_postgis as read_postgis
+-from geopandas.tools import sjoin, sjoin_nearest
+-from geopandas.tools import overlay
+-from geopandas.tools._show_versions import show_versions
+-from geopandas.tools import clip
++from geopandas.tools import sjoin as sjoin, sjoin_nearest as sjoin_nearest
++from geopandas.tools import overlay as overlay
++from geopandas.tools._show_versions import show_versions as show_versions
++from geopandas.tools import clip as clip
+ 
+ 
+ import geopandas.datasets

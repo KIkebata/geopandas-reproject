@@ -1,4 +1,4 @@
-"""Static checks for the optional methods in either patched GeoPandas release."""
+"""Static checks for the optional methods in each patched GeoPandas release."""
 
 from typing_extensions import assert_type
 

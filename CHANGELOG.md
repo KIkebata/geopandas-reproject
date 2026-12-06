@@ -1,6 +1,12 @@
 # Release notes
 
-## 0.1.19 (unreleased)
+## 0.1.20
+
+- Support GeoPandas 1.1.1 in the standalone function and add an optional
+  method patch for the upstream v1.1.1 tag. The NumPy and pandas minimum
+  versions and the reprojection algorithm are unchanged.
+
+## 0.1.19
 
 - Require pandas 2.2.2 or later to avoid incompatible NumPy 2 wheels.
 - Normalize the repair limit once per call so a NumPy float32 limit is

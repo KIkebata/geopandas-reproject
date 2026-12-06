@@ -12,7 +12,7 @@ import geopandas as gpd
 
 def test_patch_on_official_tag(tmp_path):
     version = gpd.__version__
-    assert version in {"1.1.3", "1.2.0"}, (
+    assert version in {"1.1.1", "1.1.3", "1.2.0"}, (
         "Run this test against an official patch target"
     )
     patch = Path(__file__).resolve().parents[1] / f"patches/geopandas-{version}.patch"
@@ -45,6 +45,19 @@ for cls in (gpd.GeoDataFrame, gpd.GeoSeries):
         examples[start:], {"gdf": f, "s": f.geometry}, cls.__name__, "", 0, ""
     )
     assert doctest.DocTestRunner().run(test) == (0, 2)
+# The upstream frame copy changed between 1.1.1 and 1.1.3.
+source = f.rename_geometry("crown")
+source["original"] = source.geometry.copy()
+source["value"] = [1, 2, 3]
+before = source.geometry.to_wkb()
+projected = source.to_crs(epsg=3857)
+assert projected.geometry.name == "crown"
+assert projected.geometry.to_wkb().equals(to_crs(source.geometry, 3857).to_wkb())
+assert projected["original"].to_wkb().equals(before)
+assert projected["original"].crs.to_epsg() == 4326
+projected.loc[0, "value"] = 99
+assert source.loc[0, "value"] == 1
+assert source.geometry.to_wkb().equals(before) and source.crs.to_epsg() == 4326
 f = gpd.GeoDataFrame(geometry=[box(1, 2, 3, 4)] * 20_001, crs=4326)
 for backend in ('threads', 'processes'):
     opts = dict(epsg=3857, n_jobs=2, backend=backend, repair_method='iterative')

@@ -15,7 +15,7 @@ python -m pip install .
 ```
 
 To keep NumPy 1.x, specify its upper bound in the same installation command.
-The resolver can then select GeoPandas 1.1.3 and compatible pandas and Shapely
+The resolver can then select GeoPandas 1.1.x and compatible pandas and Shapely
 versions. For an existing environment, check the proposed changes with
 `--dry-run` first.
 
@@ -26,12 +26,20 @@ python -m pip check
 
 | Python | NumPy 1.x | NumPy 2.x |
 |---|---|---|
-| 3.10 | 1.24–1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 |
-| 3.11 | 1.24–1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 or 1.2.x |
-| 3.12 | 1.26 with GeoPandas 1.1.3 | GeoPandas 1.1.3 or 1.2.x |
-| 3.13+ | Unavailable | GeoPandas 1.2.x |
+| 3.10 | 1.24–1.26 with GeoPandas 1.1.x | GeoPandas 1.1.x |
+| 3.11 | 1.24–1.26 with GeoPandas 1.1.x | GeoPandas 1.1.x or 1.2.x |
+| 3.12 | 1.26 with GeoPandas 1.1.x | GeoPandas 1.1.x or 1.2.x |
+| 3.13+ | Unavailable | GeoPandas 1.1.x or 1.2.x |
 
-Version 0.1.19 requires pandas 2.2.2 or later for binary compatibility with
+The minimum GeoPandas version is 1.1.1 starting with geopandas-reproject
+0.1.20. To keep GeoPandas at that version, install from this checkout or
+the extracted 0.1.20 source distribution with an explicit pin.
+
+```console
+python -m pip install "geopandas==1.1.1" .
+```
+
+This package requires pandas 2.2.2 or later for binary compatibility with
 NumPy 1.x and 2.x. GeoPandas 1.2 requires NumPy 2. For NumPy 1.24 or 1.25, pip can select
 Shapely 2.1.x. Use compatible wheels for your Python version and platform.
 NumPy 1.x support starts with 0.1.18. The [v0.1.15 release](https://github.com/KIkebata/geopandas-reproject/releases/tag/v0.1.15)
@@ -116,10 +124,11 @@ wgs84 = ddf.map_partitions(
 
 ### Optional GeoPandas method patch
 
-The patches forward extension arguments from GeoDataFrame and GeoSeries to this package. Install the independent package first. From the package repository in PowerShell, select the patch target from the installed GeoPandas series.
+The patches forward extension arguments from GeoDataFrame and GeoSeries to this package. Install the independent package first. Patches target the exact upstream tags 1.1.1, 1.1.3 and 1.2.0. From the package repository in PowerShell, select the patch that matches the installed version.
 
 ```powershell
-$tag = python -c "import geopandas as g; print('1.1.3' if g.__version__.startswith('1.1.') else '1.2.0')"
+$tag = python -c "import geopandas as g; print(g.__version__)"
+if ($tag -notin @("1.1.1", "1.1.3", "1.2.0")) { throw "Install an exact patch target first." }
 $patchFile = (Resolve-Path "patches/geopandas-$tag.patch").Path
 git clone --depth 1 --branch "v$tag" https://github.com/geopandas/geopandas.git "geopandas-v$tag"
 git -C "geopandas-v$tag" apply --check $patchFile
@@ -133,7 +142,7 @@ Then use `crowns.to_crs(epsg=4326, n_jobs=4, repair_method="iterative")`. Both p
 ## Check the public API
 
 Install the test and quality extras in an environment with the official patch
-target. For NumPy 1.x use `python -m pip install -e ".[test,quality]" "numpy<2" "geopandas==1.1.3"`
+target. For NumPy 1.x use `python -m pip install -e ".[test,quality]" "numpy<2" "geopandas==1.1.1"`
 in place of the first command below. Run these commands from the repository root.
 
 ```console
