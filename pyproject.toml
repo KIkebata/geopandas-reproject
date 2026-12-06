@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "geopandas-reproject"
-version = "0.1.20"
+version = "0.1.21"
 description = "Parallel GeoPandas reprojection with optional bounded line and polygon repair"
 authors = [{ name = "geopandas-reproject contributors" }]
 maintainers = [{ name = "KIkebata" }]

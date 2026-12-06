@@ -6,6 +6,108 @@ local copies of those wheels, which are excluded from this repository.
 To benchmark the installed version alone, use the
 [single-version runner](../README.md#reproduce-the-measurements).
 
+## Version 0.1.21 · Continuing after iterative repair failures
+
+On Windows we compared wheels in the same Python process within each PROJ
+environment. The runs used Python 3.12, GeoPandas 1.2.0, NumPy 2.5.5,
+Shapely 2.2.0 and pyproj 3.8.0. The inputs were EPSG:6677 to 4326, seed
+20261128. Ordinary transformation invalidated 13 of 1,000 and 156 of
+10,000 synthetic crowns. The XYZ MultiPoint workload has 5,000 rows of
+two points each. Each timed call includes worker startup and assembly.
+WKB checks and input generation ran outside timing.
+
+Times are median milliseconds [Q1, Q3] after warm-up, with randomized
+order over 11 repetitions for crowns and 31 for MultiPoint. Change is
+relative to 0.1.20. Memory columns give the median of three measurements
+in MiB, in release order (0.1.20 / candidate). Peak RSS and the increase
+from the warmed baseline used fresh child processes. The two PROJ environments
+sampled memory concurrently in separate processes. Timing ran separately
+from memory sampling and allocation tracing, one environment at a time.
+Small differences may be noise.
+
+### PROJ 9.8.1
+
+| Input | Workers | Method | 0.1.20 | 0.1.21 | Change | Peak RSS | RSS increase | Traced peak |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| 1,000 crowns | 1 | ordinary | 19.12 [18.98, 19.36] | 19.14 [19.05, 19.19] | +0.1% | 116.42 / 116.90 | 4.43 / 4.54 | 3.80 / 3.80 |
+| 1,000 crowns | 4 | ordinary | 9.06 [8.88, 9.87] | 9.23 [9.16, 9.37] | +2.0% | 115.94 / 115.82 | 3.80 / 4.01 | 1.05 / 1.05 |
+| 1,000 crowns | 1 | iterative | 39.59 [38.86, 39.68] | 39.71 [39.34, 39.81] | +0.3% | 116.70 / 117.02 | 4.14 / 4.32 | 3.81 / 3.81 |
+| 1,000 crowns | 4 | iterative | 19.58 [19.22, 19.86] | 19.39 [18.87, 19.64] | -1.0% | 116.66 / 116.81 | 3.91 / 3.55 | 0.80 / 0.84 |
+| 10,000 crowns | 1 | ordinary | 192.05 [190.89, 192.23] | 192.23 [191.61, 193.58] | +0.1% | 190.61 / 190.12 | 48.30 / 48.23 | 37.90 / 37.90 |
+| 10,000 crowns | 4 | ordinary | 55.04 [54.22, 57.30] | 55.10 [54.35, 57.39] | +0.1% | 173.56 / 174.21 | 31.37 / 31.51 | 5.36 / 5.38 |
+| 10,000 crowns | 1 | iterative | 398.54 [395.71, 400.65] | 398.34 [398.03, 403.83] | -0.1% | 190.93 / 190.34 | 48.42 / 48.40 | 38.06 / 38.06 |
+| 10,000 crowns | 4 | iterative | 131.24 [130.02, 132.84] | 127.76 [125.84, 128.17] | -2.6% | 174.97 / 174.73 | 32.45 / 32.29 | 4.09 / 4.24 |
+| MultiPoint | 1 | ordinary | 6.17 [6.11, 6.34] | 6.27 [6.11, 6.38] | +1.6% | 111.07 / 111.15 | 2.00 / 1.91 | 0.58 / 0.58 |
+
+Four-thread iterative speedup was 2.02 / 2.05 times for 1,000 crowns and 3.04 / 3.12 times for 10,000 crowns.
+
+### PROJ 9.9.0
+
+| Input | Workers | Method | 0.1.20 | 0.1.21 | Change | Peak RSS | RSS increase | Traced peak |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| 1,000 crowns | 1 | ordinary | 18.76 [18.65, 19.12] | 18.74 [18.67, 18.97] | -0.1% | 107.38 / 107.59 | 4.11 / 4.43 | 3.80 / 3.80 |
+| 1,000 crowns | 4 | ordinary | 8.99 [8.82, 9.32] | 9.21 [8.98, 9.64] | +2.4% | 107.44 / 106.96 | 4.00 / 3.69 | 1.05 / 1.05 |
+| 1,000 crowns | 1 | iterative | 38.58 [38.20, 38.91] | 39.14 [38.42, 39.24] | +1.4% | 107.97 / 108.21 | 4.57 / 4.59 | 3.81 / 3.81 |
+| 1,000 crowns | 4 | iterative | 19.46 [19.18, 20.26] | 19.22 [18.99, 19.43] | -1.2% | 107.13 / 107.51 | 3.46 / 3.96 | 0.83 / 0.83 |
+| 10,000 crowns | 1 | ordinary | 189.40 [188.04, 189.67] | 189.48 [188.68, 190.18] | +0.0% | 181.32 / 181.43 | 48.18 / 48.40 | 37.90 / 37.90 |
+| 10,000 crowns | 4 | ordinary | 57.34 [55.63, 58.41] | 57.07 [56.36, 58.67] | -0.5% | 164.70 / 164.90 | 31.14 / 31.56 | 5.38 / 5.38 |
+| 10,000 crowns | 1 | iterative | 404.51 [395.60, 406.64] | 406.19 [401.65, 409.30] | +0.4% | 181.52 / 181.55 | 48.14 / 48.35 | 38.06 / 38.06 |
+| 10,000 crowns | 4 | iterative | 134.26 [132.89, 135.12] | 128.30 [126.97, 129.43] | -4.4% | 165.66 / 165.26 | 32.06 / 31.75 | 4.13 / 4.13 |
+| MultiPoint | 1 | ordinary | 6.25 [6.22, 6.34] | 6.25 [6.22, 6.33] | -0.1% | 101.61 / 102.08 | 1.58 / 1.57 | 0.58 / 0.58 |
+
+Four-thread iterative speedup was 1.98 / 2.04 times for 1,000 crowns and 3.01 / 3.17 times for 10,000 crowns.
+
+### Failure handling
+
+On PROJ 9.8.1 we also compared actions with four threads. The scattered
+case uses 10,000 crowns. The concentrated case has 1,000 crowns with a
+narrow gap in every outline. With the default limit all repairs succeeded.
+With a zero limit, every newly invalid feature immediately exhausts the
+allowed displacement. This skips the iterative search, so those times
+measure how long it takes to handle rows that fail immediately.
+Each call includes capturing the warning. Outside the timer we checked
+the geometry bytes, original row IDs, index, CRS and warning counts.
+The default action with a zero limit would stop on the first failure.
+
+| Scenario | Action | Bound (m) | Failed rows | Output rows | Median ms [Q1, Q3] | Peak RSS (MiB) | RSS increase (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| sparse | raise | 1e-06 | 0 | 10,000 | 126.69 [126.61, 128.47] | 174.33 | 32.48 |
+| sparse | null | 1e-06 | 0 | 10,000 | 126.86 [126.58, 127.61] | 174.51 | 32.80 |
+| sparse | keep | 0 | 156 | 10,000 | 116.93 [116.06, 117.71] | 174.14 | 32.27 |
+| sparse | null | 0 | 156 | 10,000 | 117.58 [116.75, 119.33] | 173.96 | 32.33 |
+| sparse | drop | 0 | 156 | 9,844 | 117.36 [116.60, 119.56] | 174.40 | 32.39 |
+| concentrated | raise | 1e-06 | 0 | 1,000 | 131.66 [128.53, 132.67] | 115.91 | 3.81 |
+| concentrated | null | 1e-06 | 0 | 1,000 | 129.92 [128.54, 133.78] | 115.15 | 3.56 |
+| concentrated | keep | 0 | 265 | 1,000 | 16.31 [15.73, 16.54] | 115.68 | 3.47 |
+| concentrated | null | 0 | 265 | 1,000 | 16.35 [16.00, 16.67] | 115.91 | 3.62 |
+| concentrated | drop | 0 | 265 | 735 | 16.84 [16.60, 17.63] | 115.43 | 3.67 |
+
+### Regression checks
+
+On each PROJ version, all 1,844 private cases (461 features in six layers
+and four targets per layer) matched GeoPandas for ordinary projection and
+the 0.1.20 wheel for iterative repair, byte for byte. The 929 newly invalid
+features were repaired. The remaining 915 retained the ordinary projection.
+The comparison included serial, thread and spawn settings. Small calls use
+the serial cutoff, so we also embedded the 1,546 non-identity cases in
+larger inputs above the cutoff and checked the original rows on real pools.
+
+At a zero displacement limit the 929 invalid projections were kept, marked
+missing or dropped as requested. We checked the warning counts per call.
+Tests also check exact types for rings, nested member order, input
+preservation, duplicate labels, and exception order across backends.
+
+### Reproduction
+
+Install the candidate wheel and the benchmark dependencies. Supply the
+two wheels in release order. The first command compares releases and the
+second runs the continuation cases on the installed candidate.
+
+```console
+python benchmarks/coordinate_buffers.py --wheels OLD.whl NEW.whl --output wheels.json
+python benchmarks/repair_failures.py --output failures.json
+```
+
 ## Version 0.1.19 · NumPy scalar compatibility
 
 We compared the 0.1.18 wheel with the API changes included in 0.1.19 on

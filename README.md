@@ -4,7 +4,7 @@ Parallel reprojection for GeoDataFrames and GeoSeries. Iterative repair preserve
 
 This is an independent extension maintained by KIkebata. The standalone function works with an unmodified GeoPandas installation. The optional method patches are maintained here.
 
-**Keep the original geometry if you need an exact round trip.** A repaired feature must remain valid after inverse projection, but its coordinates may differ from the input. The default displacement limit is one micrometre per vertex. Repair is opt-in and does not fix invalid input polygons.
+**Keep the original geometry if you need an exact round trip.** An iteratively repaired feature must remain valid after inverse projection, but its coordinates may differ from the input. The default displacement limit is one micrometre per vertex. Repair is opt-in and does not fix invalid input polygons.
 
 ## Install and use
 
@@ -33,7 +33,7 @@ python -m pip check
 
 The minimum GeoPandas version is 1.1.1 starting with geopandas-reproject
 0.1.20. To keep GeoPandas at that version, install from this checkout or
-the extracted 0.1.20 source distribution with an explicit pin.
+the extracted source distribution with an explicit pin.
 
 ```console
 python -m pip install "geopandas==1.1.1" .
@@ -70,9 +70,44 @@ assert wgs84.crs.to_epsg() == 4326 and wgs84.is_valid.all()
 | `crs` or `epsg` | required | Same target CRS conventions as GeoPandas. |
 | `n_jobs` | `1` | Maximum workers, or `-1` for available CPUs. |
 | `backend` | `"threads"` | Standard Python threads or `"processes"` with spawn. |
-| `repair_method` | `None` | `"iterative"` checks line and polygon inputs and repairs invalid projections. |
-| `max_shift_m` | `1e-6` | Bound on source adjustments and displacement relative to the ordinary output, in local metres. |
-| `inplace` | `False` | GeoDataFrame only. Updates its active geometry after all chunks succeed and returns None. |
+| `repair_method` | `None` | `"iterative"` repairs features that become invalid during projection. |
+| `on_repair_failure` | `"raise"` | Select `"raise"`, `"null"`, `"keep"` or `"drop"` if iterative repair fails. |
+| `max_shift_m` | `1e-6` | Iterative bound on source adjustments and displacement relative to the ordinary output, in local metres. |
+| `inplace` | `False` | GeoDataFrame only. Updates its active geometry after processing all rows and warnings and returns None. |
+
+### If iterative repair cannot meet the displacement bound
+
+Set `repair_method="iterative"` to enable repair. By default the first failed
+row raises `ValueError`. To continue, choose what happens to that row.
+
+```python
+result = to_crs(
+    crowns, epsg=4326, n_jobs=4,
+    repair_method="iterative", on_repair_failure="null",
+)
+```
+
+| `on_repair_failure` | Result |
+|---|---|
+| `"raise"` (default) | Stop with the original position, index label and reason. |
+| `"null"` | Mark the active geometry as missing. Keep the row and its attributes. |
+| `"keep"` | Retain the ordinary target geometry, which can be invalid. |
+| `"drop"` | Remove the failed row by position. Retain existing missing rows, duplicate labels and attributes. |
+
+The selected action applies to the whole feature, even if just one member
+fails. Successful repairs and valid projections are unaffected. A zero
+`max_shift_m` permits no adjustment and is useful for flagging newly invalid
+features. Invalid inputs in repair mode, CRS errors and projection failures
+always stop the call. Without repair, only the default action is accepted.
+
+One `geopandas_reproject.RepairWarning` reports the action, the number of
+failed rows and up to three examples in input order. No warning is issued
+when every repair succeeds. Treating this warning as an error prevents
+an in-place update. Use reassignment for `"drop"`, since it is incompatible
+with `inplace=True` even for an empty frame.
+See the [failure handling measurements](docs/performance.md#failure-handling).
+
+### Parallel projection and iterative repair
 
 Starting in 0.1.16, both backends use the calling thread for **100,000 coordinates or fewer**, including calls with iterative repair. This avoids pool startup and per-worker transformer initialization on small layers. The count covers the active geometry only. It includes ring closures, holes and collection members. Missing and empty geometries contribute zero. A single row always stays together, regardless of size.
 

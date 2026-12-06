@@ -48,7 +48,9 @@ def test_real_kernel(tmp_path):
                 assert out.geometry.to_wkb().equals(
                     frame.to_crs(3857).geometry.to_wkb()
                 )
+            import warnings
             import shapely
+            from geopandas_reproject import RepairWarning
             from shapely.geometry import Point
             circle = shapely.buffer(Point(-10000, -35000), 1, quad_segs=32)
             shapes = [circle] * 10_000
@@ -57,6 +59,16 @@ def test_real_kernel(tmp_path):
             serial = to_crs(layer, 4326, repair_method="iterative")
             four = to_crs(layer, 4326, n_jobs=4, repair_method="iterative")
             assert four.to_wkb().equals(serial.to_wkb()) and four.is_valid.all()
+            with warnings.catch_warnings(record=True) as seen:
+                warnings.simplefilter("always", RepairWarning)
+                out = to_crs(
+                    layer, 4326, n_jobs=2, backend="processes",
+                    repair_method="iterative", on_repair_failure="null",
+                    max_shift_m=0,
+                )
+                assert out.isna().sum() == 1 and out.iloc[-1] is None
+                assert out.iloc[:-1].to_wkb().equals(serial.iloc[:-1].to_wkb())
+                assert sum(w.category is RepairWarning for w in seen) == 1
         """)
         reply = client.execute_interactive(code, timeout=90)
         assert reply["content"]["status"] == "ok", reply["content"]

@@ -20,11 +20,12 @@ import geopandas as gpd
 import shapely
 from pyproj import CRS
 
+from ._errors import RepairWarning
 from ._grids import worker_crs_definition
 from ._operation import operation_pair
 from ._repair import GeometryTypeError
 from ._rings import RingLayout
-from ._typing import Backend, RepairMethod
+from ._typing import Backend, FailureAction, RepairMethod, WorkerMode
 from ._worker import (
     FeatureError,
     UserGridMismatch,
@@ -163,6 +164,7 @@ def to_crs(
     backend: Backend = ...,
     repair_method: RepairMethod = ...,
     max_shift_m: float = ...,
+    on_repair_failure: FailureAction = ...,
     inplace: Literal[False] = ...,
 ) -> gpd.GeoSeries: ...
 
@@ -177,6 +179,7 @@ def to_crs(
     backend: Backend = ...,
     repair_method: RepairMethod = ...,
     max_shift_m: float = ...,
+    on_repair_failure: FailureAction = ...,
     inplace: Literal[False] = ...,
 ) -> gpd.GeoDataFrame: ...
 
@@ -191,6 +194,7 @@ def to_crs(
     backend: Backend = ...,
     repair_method: RepairMethod = ...,
     max_shift_m: float = ...,
+    on_repair_failure: FailureAction = ...,
     inplace: Literal[True],
 ) -> None: ...
 
@@ -205,6 +209,7 @@ def to_crs(
     backend: Backend = ...,
     repair_method: RepairMethod = ...,
     max_shift_m: float = ...,
+    on_repair_failure: FailureAction = ...,
     inplace: bool,
 ) -> gpd.GeoDataFrame | None: ...
 
@@ -218,6 +223,7 @@ def to_crs(
     backend: Backend = "threads",
     repair_method: RepairMethod = None,
     max_shift_m: float = 1e-6,
+    on_repair_failure: FailureAction = "raise",
     inplace: bool = False,
 ) -> gpd.GeoSeries | gpd.GeoDataFrame | None:
     """Reproject the active geometry, retaining feature order and attributes.
@@ -241,33 +247,45 @@ def to_crs(
         With four threads and eligible XY polygons, iterative repair runs
         on the caller while up to three workers project subsequent rows.
     repair_method : {None, "iterative"}, default None
-        With "iterative", repair valid 2D lines and polygons that become
-        invalid in horizontal 2D coordinate systems. Supports LinearRings,
-        MultiLineStrings and MultiPolygons, including members of nested
-        GeometryCollections. LinearRings retain their type at every level.
+        By default only project the input. With "iterative", validate the
+        source and repair valid 2D lines and surfaces that become invalid
+        in a horizontal CRS. Preserve vertex order and check inverse validity.
     max_shift_m : float, default 1e-6
-        Upper bound in local metres on both the source vertex adjustment and
+        Iterative upper bound in local metres on the source vertex adjustment and
         the displacement from the ordinary projected vertex in the target CRS.
+    on_repair_failure : {"raise", "null", "keep", "drop"}, default "raise"
+        If iterative repair fails, raise, set the active geometry to None,
+        retain the ordinary (possibly invalid) projection, or drop the row
+        by position. Only "raise" is accepted without repair. "drop" cannot
+        be combined with inplace=True. Invalid inputs in repair mode and
+        coordinate transformation errors always stop the call.
     inplace : bool, default False
-        Update the input GeoDataFrame only after all features succeed.
+        Update the input GeoDataFrame after processing all rows and warnings.
 
     Returns
     -------
     GeoSeries, GeoDataFrame or None
-        The reprojected object with its original index, or None for an
+        The reprojected object with surviving index labels, or None for an
         in-place GeoDataFrame update.
 
     Raises
     ------
     TypeError
-        If the input is neither a GeoSeries nor a GeoDataFrame.
+        If the input is not a GeoSeries or GeoDataFrame.
     ValueError
         If options are invalid, a required CRS is missing, an input geometry
-        fails validation, or repair fails within the bound. Feature errors
+        fails validation, or the requested repairs fail in raise mode. Errors
         include the original row position and index label.
+
+    Warns
+    -----
+    RepairWarning
+        Once if processing continues after failed repairs. Reports the action,
+        affected row count and up to three original positions, labels and reasons.
 
     Notes
     -----
+    The following vertex and inverse guarantees apply to iterative repair.
     Collapsed lines are expanded in their source direction. Vertex order, repeats,
     rings and collection membership are preserved. Repaired features must remain
     valid after inverse transformation. Valid self-crossing lines keep their
@@ -302,9 +320,25 @@ def to_crs(
         raise ValueError("n_jobs must be a positive integer or -1")
     if backend not in ("threads", "processes"):
         raise ValueError("backend must be 'threads' or 'processes'")
-    if repair_method not in (None, "iterative"):
+    if repair_method is not None and (
+        not isinstance(repair_method, str) or repair_method != "iterative"
+    ):
         raise ValueError("repair_method must be None or 'iterative'")
-    if repair_method:
+    if not isinstance(on_repair_failure, str) or on_repair_failure not in (
+        "raise",
+        "null",
+        "keep",
+        "drop",
+    ):
+        raise ValueError("on_repair_failure must be 'raise', 'null', 'keep' or 'drop'")
+    if inplace and on_repair_failure == "drop":
+        raise ValueError("on_repair_failure='drop' cannot be used with inplace=True")
+    mode: WorkerMode = repair_method
+    if on_repair_failure != "raise":
+        if repair_method is None:
+            raise ValueError("on_repair_failure requires repair_method='iterative'")
+        mode = "try_iterative"
+    if repair_method is not None:
         max_shift_m = _shift_limit(max_shift_m)
 
     series = obj.geometry if frame else obj
@@ -330,7 +364,7 @@ def to_crs(
     same = src.is_exact_same(dst)
     coordinates = None
     total = 0
-    if workers > 1 and (not same or repair_method):
+    if workers > 1 and (not same or mode):
         # Decide before process-only validation, ring wrapping and WKB transport.
         coordinates = shapely.get_num_coordinates(data)
         total = int(coordinates.sum(dtype=np.int64))
@@ -340,9 +374,11 @@ def to_crs(
         source_definition,
         target_definition,
         settings,
-        repair_method,
+        mode,
         max_shift_m,
     )
+    definitions = None
+    pending: list[tuple[int, str]] = []
     try:
         point_failure = None
         try:
@@ -360,34 +396,33 @@ def to_crs(
                 total = int(coordinates.sum(dtype=np.int64))
                 if total <= _SERIAL_COORDINATE_LIMIT:
                     workers = 1
-        if not same or repair_method:
+        if not same or mode:
             layout = RingLayout.find(
                 data,
-                split_polygons=repair_method is None,
-                wrap_rings=bool(repair_method)
-                or (backend == "processes" and workers > 1),
+                split_polygons=mode is None,
+                wrap_rings=bool(mode) or (backend == "processes" and workers > 1),
             )
         plan = None
         if workers == 4 and backend == "threads" and not same and layout is None:
             plan = polygon_plan(data, src, dst, settings)
         if layout is not None:
             data = layout.replace(data, restore=False)
-        if same and repair_method is None:
+        if same and mode is None:
             result = data
         elif workers <= 1:
-            result = transform_chunk(data, 0, *args, False)
+            result, pending = transform_chunk(data, 0, *args, False)
         elif plan is not None:
             assert coordinates is not None
             # Keep million-coordinate layers at the previous buffer size.
             chunks = (
                 32 if _large_thread_call(workers, backend, len(data), total) else 16
             )
-            result = transform_polygons(
+            result, pending = transform_polygons(
                 data,
                 _slices(coordinates, chunks),
                 plan,
                 settings,
-                repair_method,
+                mode,
                 max_shift_m,
             )
         else:
@@ -398,14 +433,13 @@ def to_crs(
             assert coordinates is not None
             large = _large_thread_call(workers, backend, len(data), total)
             slices = _slices(coordinates, workers * (8 if large else 2))
-            definitions = None
             if (
                 large
                 and not same
                 and not np.any(shapely.get_coordinate_dimension(data) > 2)
             ):
                 definitions = operation_pair(src, dst)
-            repair_lock = Lock() if large and repair_method else None
+            repair_lock = Lock() if large and mode else None
             count = min(workers, len(slices))
             executor = (
                 ProcessPoolExecutor(
@@ -434,7 +468,8 @@ def to_crs(
                         )
                     )
                 for (start, stop), task in zip(slices, tasks):
-                    value = task.result()
+                    value, rows = task.result()
+                    pending.extend(rows)
                     result[start:stop] = shapely.from_wkb(value) if packed else value
         if point_failure is not None:
             raise point_failure
@@ -455,11 +490,17 @@ def to_crs(
                 dst,
                 n_jobs=1,
                 repair_method=repair_method,
+                on_repair_failure=on_repair_failure,
                 max_shift_m=max_shift_m,
                 inplace=inplace,
             )
         return to_crs(
-            obj, dst, n_jobs=1, repair_method=repair_method, max_shift_m=max_shift_m
+            obj,
+            dst,
+            n_jobs=1,
+            repair_method=repair_method,
+            max_shift_m=max_shift_m,
+            on_repair_failure=on_repair_failure,
         )
     except FeatureError as exc:
         position, diagnostic = exc.args
@@ -506,7 +547,32 @@ def to_crs(
         result = np.asarray(series.array)
     elif layout is not None:
         result = layout.replace(result, restore=True)
-    transformed = gpd.GeoSeries(result, index=series.index, name=series.name, crs=dst)
+    index = series.index
+    message = None
+    if pending:
+        # Workers return failures in source order. Keep uses the untouched
+        # ordinary projections, including the restored types of nested rings.
+        examples = " | ".join(
+            f"position {pos} (index {_index_label(index[pos])!r}): {reason}"
+            for pos, reason in pending[:3]
+        )
+        message = (
+            f"Iterative repair failed for {len(pending)} of {len(result)} rows. "
+            f"{on_repair_failure}={len(pending)}. {examples}"
+        )
+        if on_repair_failure != "keep":
+            positions = [pos for pos, _ in pending]
+            if on_repair_failure == "null":
+                result[positions] = None
+            else:
+                keep = np.ones(len(result), dtype=bool)
+                keep[positions] = False
+                result = result[keep]
+                obj = obj.iloc[keep]
+                index = obj.index
+    transformed = gpd.GeoSeries(result, index=index, name=series.name, crs=dst)
+    if message:
+        warnings.warn(message, RepairWarning, stacklevel=2)
     if not frame:
         return transformed
     out = obj if inplace else obj.copy()

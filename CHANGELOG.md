@@ -1,5 +1,14 @@
 # Release notes
 
+## 0.1.21
+
+- Add `on_repair_failure` for iterative repair. Choose `"raise"` (the default),
+  `"null"`, `"keep"` or `"drop"`. Invalid inputs in repair mode and projection
+  errors remain fatal. Dropping rows is incompatible with in-place updates.
+- Summarize continued failures in one `RepairWarning` before updating the
+  GeoDataFrame. Preserve source row order across threads and processes.
+- Update the GeoPandas 1.1.1, 1.1.3 and 1.2.0 method patches.
+
 ## 0.1.20
 
 - Support GeoPandas 1.1.1 in the standalone function and add an optional

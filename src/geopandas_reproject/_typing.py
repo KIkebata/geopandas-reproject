@@ -7,6 +7,8 @@ from numpy.typing import NDArray
 
 Backend: TypeAlias = Literal["threads", "processes"]
 RepairMethod: TypeAlias = Literal["iterative"] | None
+FailureAction: TypeAlias = Literal["raise", "null", "keep", "drop"]
+WorkerMode: TypeAlias = Literal["iterative", "try_iterative"] | None
 FloatArray: TypeAlias = NDArray[np.float64]
 IndexArray: TypeAlias = NDArray[np.intp]
 ObjectArray: TypeAlias = NDArray[np.object_]

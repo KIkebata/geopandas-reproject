@@ -7,7 +7,7 @@ from _thread import LockType
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
-from typing import cast
+from typing import NamedTuple, cast
 
 import numpy as np
 
@@ -15,6 +15,7 @@ import shapely
 from pyproj import CRS, Transformer, datadir, network
 from pyproj.exceptions import ProjError
 
+from ._errors import RepairFailed
 from ._operation import _static_xy, static_horizontal
 from ._repair import repair_geometry, validate_input
 from ._typing import (
@@ -23,8 +24,16 @@ from ._typing import (
     IndexArray,
     ObjectArray,
     OperationPair,
-    RepairMethod,
+    WorkerMode,
 )
+from ._validity import is_valid
+
+
+class Chunk(NamedTuple):
+    """Rows in transport order and unresolved (global position, reason) pairs."""
+
+    rows: ObjectArray
+    pending: list[tuple[int, str]]
 
 
 class FeatureError(ValueError):
@@ -49,7 +58,7 @@ def check_point_inputs(
     if types is None:
         types = shapely.get_type_id(data)
     candidates = np.flatnonzero(np.isin(types, [0, 4, 7]))
-    for i in candidates[~shapely.is_valid(data[candidates])]:
+    for i in candidates[~is_valid(data[candidates])]:
         try:
             _check_point_members(data.item(int(i)))
         except ValueError as exc:
@@ -59,7 +68,7 @@ def check_point_inputs(
 def _check_point_members(geom: shapely.Geometry) -> None:
     """Identify a nested invalid point without changing the original geometry."""
     if isinstance(geom, shapely.Point):
-        if not geom.is_valid:
+        if not is_valid(geom):
             raise ValueError(f"invalid input Point: {shapely.is_valid_reason(geom)}")
     elif isinstance(geom, (shapely.GeometryCollection, shapely.MultiPoint)):
         for i, part in enumerate(geom.geoms):
@@ -438,12 +447,12 @@ def transform_chunk(
     source: str,
     target: str,
     config: GridConfig,
-    repair: RepairMethod,
+    repair: WorkerMode,
     limit: float,
     packed: bool,
     definitions: OperationPair | None = None,
     repair_lock: LockType | None = None,
-) -> ObjectArray:
+) -> Chunk:
     """Reproject consecutive rows and optionally repair invalid projections.
 
     Parameters
@@ -459,9 +468,10 @@ def transform_chunk(
         CRS definition for the output coordinates.
     config : tuple of (str, str, bool)
         Parent PROJ data directory, user data directory and network flag.
-    repair : {None, "iterative"}
+    repair : {None, "iterative", "try_iterative"}
         Use ``"iterative"`` to validate the input and repair lines or polygons
         that become invalid, including members of nested collections.
+        "try_iterative" records bounded repair failures for the caller.
     limit : float
         Per-vertex bound in local metres for both the source adjustment and
         the shift from the ordinary target projection during repair.
@@ -475,9 +485,8 @@ def transform_chunk(
 
     Returns
     -------
-    ndarray of object
-        Target geometries in the input representation and row order, with
-        missing entries preserved.
+    Chunk
+        Projected rows and any recoverable failures in input order.
 
     Raises
     ------
@@ -499,6 +508,7 @@ def transform_chunk(
     failure = None
     while True:
         try:
+            pending: list[tuple[int, str]] = []
             result = _transform_rows(
                 data,
                 start,
@@ -510,6 +520,7 @@ def transform_chunk(
                 definitions,
                 repair_lock,
                 packed,
+                pending,
             )
         except FeatureError as exc:
             # Validation, XY/XYZ projection and repair use separate batches.
@@ -522,7 +533,7 @@ def transform_chunk(
         else:
             if failure is not None:
                 raise failure
-            return pack_wkb(result) if packed else result
+            return Chunk(pack_wkb(result) if packed else result, pending)
 
 
 def _transform_rows(
@@ -531,11 +542,12 @@ def _transform_rows(
     src: CRS,
     dst: CRS,
     forward: Transformer | None,
-    repair: RepairMethod,
+    repair: WorkerMode,
     limit: float,
     definitions: OperationPair | None,
     repair_lock: LockType | None,
     packed: bool,
+    pending: list[tuple[int, str]],
 ) -> ObjectArray:
     """Validate and project one batch of unpacked geometries in source row order."""
     positions = None
@@ -558,7 +570,7 @@ def _transform_rows(
                 for crs in (src, dst)
             )
             inspect = (
-                ~shapely.is_valid(candidates)
+                ~is_valid(candidates)
                 | (shapely.get_coordinate_dimension(candidates) != 2)
                 | (not horizontal)
             )
@@ -572,7 +584,7 @@ def _transform_rows(
     result = _project(data, forward, start)
     if positions is not None:
         candidates = result[positions]
-        bad = positions[~shapely.is_valid(candidates) | shapely.is_empty(candidates)]
+        bad = positions[~is_valid(candidates) | shapely.is_empty(candidates)]
         if bad.size:
             _repair_rows(
                 data,
@@ -583,6 +595,8 @@ def _transform_rows(
                 dst,
                 forward,
                 limit,
+                repair,
+                pending,
                 definitions,
                 repair_lock,
             )
@@ -598,6 +612,8 @@ def _repair_rows(
     dst: CRS,
     forward: Transformer,
     limit: float,
+    mode: WorkerMode,
+    pending: list[tuple[int, str]],
     definitions: OperationPair | None = None,
     repair_lock: LockType | None = None,
 ) -> None:
@@ -617,6 +633,10 @@ def _repair_rows(
         Forward XY transformer from the active thread-local cache entry.
     limit : float
         Per-vertex displacement bound in metres.
+    mode : str or None
+        Record failed repairs in "try_iterative" mode, otherwise raise.
+    pending : list of tuple
+        Append unresolved global row positions and diagnostic strings here.
     definitions : tuple of str or None
         Optional fixed operations for workers using the general chunk path.
     repair_lock : lock or None
@@ -641,7 +661,10 @@ def _repair_rows(
                     limit,
                 )
         except ValueError as exc:
-            raise FeatureError(int(start + pos), exc) from exc
+            if mode == "try_iterative" and isinstance(exc, RepairFailed):
+                pending.append((start + int(pos), str(exc)))
+            else:
+                raise FeatureError(int(start + pos), exc) from exc
 
 
 def polygon_plan(
@@ -687,9 +710,9 @@ def transform_polygons(
     slices: list[tuple[np.intp, np.intp]],
     plan: tuple[CRS, CRS, Transformer],
     config: GridConfig,
-    repair: RepairMethod,
+    repair: WorkerMode,
     limit: float,
-) -> ObjectArray:
+) -> Chunk:
     """Project disjoint XY polygon slices and repair in input order on the caller.
 
     Parameters
@@ -703,15 +726,15 @@ def transform_polygons(
         Only the forward definition is passed to worker-local transformers.
     config : tuple of (str, str, bool)
         PROJ directories and network flag captured by the caller.
-    repair : {None, "iterative"}
+    repair : {None, "iterative", "try_iterative"}
         Reserve one of four slots for ordered repairs when requested.
     limit : float
         Maximum displacement in metres for each repaired vertex.
 
     Returns
     -------
-    ndarray of object
-        Projected rows in input order. A failed batch is replayed serially
+    Chunk
+        Rows and failed repairs in input order. Replay failed batches serially
         so an earlier repair failure takes precedence over a later bad input.
     """
     src, dst, forward = plan
@@ -726,17 +749,18 @@ def transform_polygons(
         try:
             if not hasattr(state, "forward"):
                 state.forward = Transformer.from_pipeline(definition)
-            if repair and not shapely.is_valid(block).all():
+            if repair and not is_valid(block).all():
                 raise _ReplayPolygons
             projected = _project(block, state.forward, int(lo))
         except (FeatureError, ProjError, shapely.errors.GEOSException) as exc:
             raise _ReplayPolygons from exc
         result[lo:hi] = projected
         if repair:
-            bad = ~shapely.is_valid(projected) | shapely.is_empty(projected)
+            bad = ~is_valid(projected) | shapely.is_empty(projected)
             return np.flatnonzero(bad) + lo
         return None
 
+    pending: list[tuple[int, str]] = []
     count = min(3 if repair else 4, len(slices))
     try:
         with ThreadPoolExecutor(count) as pool:
@@ -744,8 +768,10 @@ def transform_polygons(
             for bad in pool.map(project, slices):
                 if bad is not None and bad.size:
                     _check_config(config)
-                    _repair_rows(data, result, bad, 0, src, dst, forward, limit)
+                    _repair_rows(
+                        data, result, bad, 0, src, dst, forward, limit, repair, pending
+                    )
     except _ReplayPolygons:
         return transform_chunk(data, 0, src.srs, dst.srs, config, repair, limit, False)
     _check_config(config)
-    return result
+    return Chunk(result, pending)

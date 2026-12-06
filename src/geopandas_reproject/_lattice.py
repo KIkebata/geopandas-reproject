@@ -14,7 +14,9 @@ from pyproj import CRS, Geod, Transformer
 from pyproj.exceptions import ProjError
 from shapely.geometry import MultiPolygon, Polygon
 
+from ._errors import RepairFailed
 from ._typing import FloatArray, IndexArray, ObjectArray
+from ._validity import is_valid
 
 Constraint: TypeAlias = tuple[np.intp, np.intp, np.intp, float, FloatArray, float]
 _MAX_QUERY_PAIRS = 500_000
@@ -497,13 +499,14 @@ def repair_invalid_polygon(
     )
     widths = deque(_trial_widths(max_displacement_m))
     seen = set(widths)
+    projection_error = None
     while widths:
         width = widths.popleft()
         delta = _open_gaps(xy, edges, width, unique, metres)
         adjusted = unique + delta / metres
         displacement = _max_shift(source_crs, unique, adjusted, metres)
         source = shapely.set_coordinates(polygon, adjusted[ids])
-        if not source.is_valid:
+        if not is_valid(source):
             continue
         try:
             moved = np.any(adjusted != unique, axis=1)[ids]
@@ -511,6 +514,8 @@ def repair_invalid_polygon(
                 continue
             target_xy = raw_xy.copy()
             moved_xy = np.column_stack(forward(*adjusted[ids[moved]].T))
+            if not np.isfinite(moved_xy).all():
+                raise ProjError("non-finite forward projection")
             _match_longitude_branch(target_crs, moved_xy, raw_xy[moved])
             target_xy[moved] = moved_xy
             if _changed_wrap(target_crs, raw_xy, target_xy, connected):
@@ -525,7 +530,7 @@ def repair_invalid_polygon(
                     seen.add(smaller)
                 continue
             target = shapely.set_coordinates(polygon, target_xy)
-            if not target.is_valid or target.is_empty:
+            if not is_valid(target) or target.is_empty:
                 continue
             target_keys = target_xy.view(np.complex128)
             if np.unique(target_keys).size != len(unique):
@@ -538,10 +543,15 @@ def repair_invalid_polygon(
             if not np.array_equal(winding, shapely.is_ccw(boundaries)):
                 continue
             inverse_xy = np.column_stack(backward(*target_xy.T))
+            if not np.isfinite(inverse_xy).all():
+                raise ProjError("non-finite inverse projection")
             restored = shapely.set_coordinates(target, inverse_xy)
-        except ProjError:
+        except ProjError as exc:
+            # Preserve trial retries without masking a failed projection as
+            # an exhausted displacement bound when no candidate succeeds.
+            projection_error = exc
             continue
-        if restored.is_valid and not restored.is_empty:
+        if is_valid(restored) and not restored.is_empty:
             if source_crs.is_geographic and _changed_wrap(
                 source_crs, coords, inverse_xy, connected
             ):
@@ -551,6 +561,10 @@ def repair_invalid_polygon(
                     [target.geoms[i] for i in np.argsort(order)]
                 )
             return target, float(displacement), width
-    raise ValueError(
+    if projection_error is not None:
+        raise ValueError(
+            "projection failed during polygon repair"
+        ) from projection_error
+    raise RepairFailed(
         "A valid result could not be reached within the displacement bound"
     )

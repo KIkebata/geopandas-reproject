@@ -1,15 +1,17 @@
 --- a/geopandas/geoseries.py
 +++ b/geopandas/geoseries.py
-@@ -2,7 +2,7 @@
+@@ -2,7 +2,9 @@
  
  import typing
  import warnings
 -from typing import Any
 +from typing import Any, Literal
++
++from geopandas_reproject._typing import FailureAction, RepairMethod
  
  import numpy as np
  import pandas as pd
-@@ -1189,7 +1189,16 @@
+@@ -1189,7 +1191,17 @@
          result.array.crs = crs
          return result
  
@@ -21,13 +23,14 @@
 +        *,
 +        n_jobs: int = 1,
 +        backend: Literal["threads", "processes"] = "threads",
-+        repair_method: Literal["iterative"] | None = None,
++        repair_method: RepairMethod = None,
 +        max_shift_m: float = 1e-6,
++        on_repair_failure: FailureAction = "raise",
 +    ) -> GeoSeries:
          """Return a ``GeoSeries`` with all geometries transformed to a new
          coordinate reference system.
  
-@@ -1211,10 +1220,26 @@
+@@ -1211,10 +1223,37 @@
              such as an authority string (eg "EPSG:4326") or a WKT string.
          epsg : int, optional if `crs` is specified
              EPSG code specifying output projection.
@@ -36,11 +39,17 @@
 +        backend : {"threads", "processes"}, default "threads"
 +            Transform complete features using threads or spawn-based processes.
 +        repair_method : {None, "iterative"}, default None
-+            Repair invalid projections of valid 2D lines and polygons, including
-+            nested collection members, in horizontal 2D coordinate systems.
++            Repair only valid 2D lines and surfaces that become invalid during
++            projection. Iterative repair preserves vertices and checks inverse
++            validity. By default only transform the coordinates.
 +        max_shift_m : float, default 1e-6
-+            Upper bound in local metres on both the source vertex adjustment and
++            Iterative bound in local metres on the source vertex adjustment and
 +            the displacement from the ordinary projected vertex in the target CRS.
++        on_repair_failure : {"raise", "null", "keep", "drop"}, default "raise"
++            If iterative repair fails, raise, set the geometry to None, keep the
++            ordinary projection, or remove the row. Drop precludes inplace.
++            Continuing requires iterative repair. Invalid inputs in repair mode
++            and transformation errors always stop the call.
  
          Returns
          -------
@@ -49,12 +58,17 @@
 +        Raises
 +        ------
 +        ValueError
-+            If options are invalid, input validation fails, or a repair exceeds
-+            the bound. Feature errors include the original row position and index.
++            If options, inputs or projections are invalid, or repair fails in
++            raise mode. Row errors include the original position and index.
++
++        Warns
++        -----
++        RepairWarning
++            Once per call if processing continues after failed repairs.
  
          Examples
          --------
-@@ -1260,13 +1285,25 @@
+@@ -1260,13 +1299,26 @@
          - Ellipsoid: WGS 84
          - Prime Meridian: Greenwich
  
@@ -79,24 +93,35 @@
 +            backend=backend,
 +            repair_method=repair_method,
 +            max_shift_m=max_shift_m,
++            on_repair_failure=on_repair_failure,
          )
  
      def estimate_utm_crs(self, datum_name: str = "WGS 84"):
 --- a/geopandas/geodataframe.py
 +++ b/geopandas/geodataframe.py
-@@ -1786,6 +1786,11 @@
+@@ -4,6 +4,8 @@
+ import typing
+ import warnings
+ from typing import Any, Literal
++
++from geopandas_reproject._typing import FailureAction, RepairMethod
+ 
+ import numpy as np
+ import pandas as pd
+@@ -1786,6 +1788,12 @@
          crs: Any | None = ...,
          epsg: int | None = ...,
          inplace: Literal[False] = ...,
 +        *,
 +        n_jobs: int = ...,
 +        backend: Literal["threads", "processes"] = ...,
-+        repair_method: Literal["iterative"] | None = ...,
++        repair_method: RepairMethod = ...,
 +        max_shift_m: float = ...,
++        on_repair_failure: FailureAction = ...,
      ) -> GeoDataFrame: ...
  
      @typing.overload
-@@ -1793,14 +1798,50 @@
+@@ -1793,14 +1801,54 @@
          self,
          crs: Any | None = ...,
          epsg: int | None = ...,
@@ -105,8 +130,9 @@
 +        inplace: Literal[True],
 +        n_jobs: int = ...,
 +        backend: Literal["threads", "processes"] = ...,
-+        repair_method: Literal["iterative"] | None = ...,
++        repair_method: RepairMethod = ...,
 +        max_shift_m: float = ...,
++        on_repair_failure: FailureAction = ...,
      ) -> None: ...
 +
 +    @typing.overload
@@ -118,8 +144,9 @@
 +        *,
 +        n_jobs: int = ...,
 +        backend: Literal["threads", "processes"] = ...,
-+        repair_method: Literal["iterative"] | None = ...,
++        repair_method: RepairMethod = ...,
 +        max_shift_m: float = ...,
++        on_repair_failure: FailureAction = ...,
 +    ) -> None: ...
 +
 +    @typing.overload
@@ -131,8 +158,9 @@
 +        *,
 +        n_jobs: int = ...,
 +        backend: Literal["threads", "processes"] = ...,
-+        repair_method: Literal["iterative"] | None = ...,
++        repair_method: RepairMethod = ...,
 +        max_shift_m: float = ...,
++        on_repair_failure: FailureAction = ...,
 +    ) -> GeoDataFrame | None: ...
  
      def to_crs(
@@ -143,27 +171,34 @@
 +        *,
 +        n_jobs: int = 1,
 +        backend: Literal["threads", "processes"] = "threads",
-+        repair_method: Literal["iterative"] | None = None,
++        repair_method: RepairMethod = None,
 +        max_shift_m: float = 1e-6,
++        on_repair_failure: FailureAction = "raise",
      ) -> GeoDataFrame | None:
          """Transform geometries to a new coordinate reference system.
  
-@@ -1824,11 +1865,28 @@
+@@ -1824,11 +1872,39 @@
              EPSG code specifying output projection.
          inplace : bool, optional, default: False
              Whether to return a new GeoDataFrame or do the transformation in
 -            place.
-+            place. Apply an in-place update only after every feature succeeds.
++            place. Update only after all rows and warnings have been processed.
 +        n_jobs : int, default 1
 +            Worker limit (-1 for all CPUs). Run serially up to 100,000 coordinates.
 +        backend : {"threads", "processes"}, default "threads"
 +            Transform complete features using threads or spawn-based processes.
 +        repair_method : {None, "iterative"}, default None
-+            Repair invalid projections of valid 2D lines and polygons, including
-+            nested collection members, in horizontal 2D coordinate systems.
++            Repair only valid 2D lines and surfaces that become invalid during
++            projection. Iterative repair preserves vertices and checks inverse
++            validity. By default only transform the coordinates.
 +        max_shift_m : float, default 1e-6
-+            Upper bound in local metres on both the source vertex adjustment and
++            Iterative bound in local metres on the source vertex adjustment and
 +            the displacement from the ordinary projected vertex in the target CRS.
++        on_repair_failure : {"raise", "null", "keep", "drop"}, default "raise"
++            If iterative repair fails, raise, set the geometry to None, keep the
++            ordinary projection, or remove the row. Drop precludes inplace.
++            Continuing requires iterative repair. Invalid inputs in repair mode
++            and transformation errors always stop the call.
  
          Returns
          -------
@@ -174,12 +209,17 @@
 +        Raises
 +        ------
 +        ValueError
-+            If options are invalid, input validation fails, or a repair exceeds
-+            the bound. Feature errors include the original row position and index.
++            If options, inputs or projections are invalid, or repair fails in
++            raise mode. Row errors include the original position and index.
++
++        Warns
++        -----
++        RepairWarning
++            Once per call if processing continues after failed repairs.
  
          Examples
          --------
-@@ -1873,18 +1931,26 @@
+@@ -1873,18 +1949,27 @@
          - Ellipsoid: WGS 84
          - Prime Meridian: Greenwich
  
@@ -209,15 +249,12 @@
 +            backend=backend,
 +            repair_method=repair_method,
 +            max_shift_m=max_shift_m,
++            on_repair_failure=on_repair_failure,
 +            inplace=inplace,
 +        )
  
      def estimate_utm_crs(self, datum_name: str = "WGS 84") -> CRS:
          """Return the estimated UTM CRS based on the bounds of the dataset.
---- /dev/null
-+++ b/geopandas/py.typed
-@@ -0,0 +1 @@
-+# This build includes inline annotations for the extended to_crs methods.
 --- a/pyproject.toml
 +++ b/pyproject.toml
 @@ -91,6 +91,7 @@

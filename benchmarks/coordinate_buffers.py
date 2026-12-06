@@ -27,6 +27,12 @@ CASES = {
     "crowns_serial": {"repair_method": "iterative"},
     "crowns_threads": {"repair_method": "iterative", "n_jobs": 4},
     "multipoint_serial": {},
+    "crowns_plain": {},
+    "crowns_plain_threads": {"n_jobs": 4},
+    "small_plain": {},
+    "small_plain_threads": {"n_jobs": 4},
+    "small_serial": {"repair_method": "iterative"},
+    "small_threads": {"repair_method": "iterative", "n_jobs": 4},
 }
 MIB = 1024**2
 
@@ -37,7 +43,11 @@ def wkb_digest(frame):
 
 def rss_worker(pipe, transform, case):
     with pipe:
-        frame = multipoint_layer(6677) if case == "multipoint_serial" else crowns()
+        frame = (
+            multipoint_layer(6677)
+            if case == "multipoint_serial"
+            else crowns(1000 if case.startswith("small") else 10000)
+        )
         transform(frame.iloc[:4], epsg=4326, **CASES[case])
         gc.collect()
         pipe.send(os.getpid())
@@ -48,10 +58,10 @@ def rss_worker(pipe, transform, case):
         pipe.send(wkb_digest(out))
 
 
-def sample_rss(transform, case, expected):
+def sample_rss(transform, case, expected, *, worker_fn=rss_worker):
     ctx = get_context("spawn")
     parent, child = ctx.Pipe()
-    process = ctx.Process(target=rss_worker, args=(child, transform, case))
+    process = ctx.Process(target=worker_fn, args=(child, transform, case))
     process.start()
     child.close()
     try:
@@ -86,19 +96,21 @@ def sample_rss(transform, case, expected):
 
 def run(packages):
     canopy = crowns()
+    small = crowns(1000)
     points = multipoint_layer(canopy.crs)
     assert (~canopy.to_crs(4326).is_valid).sum() == 156
     reference = next(iter(packages.values()))
-    expected_crowns = wkb_digest(
-        reference.to_crs(canopy, 4326, repair_method="iterative")
-    )
-    expected_points = wkb_digest(points.to_crs(4326))
+
     results = {}
     rss_jobs = []
     for case, options in CASES.items():
         is_points = case == "multipoint_serial"
-        frame = points if is_points else canopy
-        expected = expected_points if is_points else expected_crowns
+        frame = points if is_points else small if case.startswith("small") else canopy
+        expected = wkb_digest(
+            reference.to_crs(frame, 4326, repair_method="iterative")
+            if "repair_method" in options
+            else frame.to_crs(4326)
+        )
         before = wkb_digest(frame)
 
         def verify(out):

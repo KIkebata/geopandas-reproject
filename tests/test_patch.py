@@ -35,7 +35,10 @@ from geopandas_reproject import to_crs
 f = gpd.GeoDataFrame(geometry=[box(1, 2, 3, 4)] * 3, crs=4326)
 for cls in (gpd.GeoDataFrame, gpd.GeoSeries):
     method = cls.to_crs
-    for option in ("n_jobs", "backend", "repair_method", "max_shift_m"):
+    options = (
+        "n_jobs", "backend", "repair_method", "max_shift_m", "on_repair_failure",
+    )
+    for option in options:
         default = inspect.signature(to_crs).parameters[option].default
         assert inspect.signature(method).parameters[option].default == default
     parser = doctest.DocTestParser()
@@ -73,6 +76,24 @@ nested = GeometryCollection([line, GeometryCollection([ring])])
 lines = gpd.GeoDataFrame(geometry=[nested, line, ring], crs=6677)
 assert not lines.to_crs(4326).is_valid.any()
 opts = dict(epsg=4326, n_jobs=2, backend='processes', repair_method='iterative')
+from geopandas_reproject import RepairWarning
+import warnings
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter("always", RepairWarning)
+    for obj in (lines, lines.geometry):
+        assert "callback_n_jobs" not in inspect.signature(obj.to_crs).parameters
+        assert "keep_geom_type" not in inspect.signature(obj.to_crs).parameters
+        try:
+            obj.to_crs(4326, repair_method="make_valid")
+        except ValueError as exc:
+            assert "repair_method" in str(exc)
+        else:
+            raise AssertionError("unexpected repair method")
+        empty = obj.to_crs(
+            4326, repair_method="iterative", max_shift_m=0, on_repair_failure="drop"
+        )
+        assert empty.empty and empty.crs.to_epsg() == 4326
+    assert len([w for w in seen if w.category is RepairWarning]) == 2
 fixed = lines.to_crs(**opts)
 assert fixed.is_valid.all()
 for result in (fixed, fixed.to_crs(6677, backend="processes", n_jobs=2)):

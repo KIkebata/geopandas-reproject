@@ -18,6 +18,8 @@ from shapely.geometry import (
 from shapely.geometry.base import BaseGeometry
 
 from . import _lattice
+from ._errors import RepairFailed
+from ._validity import is_valid
 
 
 class GeometryTypeError(ValueError):
@@ -37,7 +39,8 @@ def _member_error(index: int, error: ValueError) -> ValueError:
     if isinstance(error, GeometryTypeError):
         prefix, kind, suffix = error.args
         return GeometryTypeError(f"part[{index}]: {prefix}", kind, suffix)
-    return ValueError(f"part[{index}]: {error}")
+    kind = RepairFailed if isinstance(error, RepairFailed) else ValueError
+    return kind(f"part[{index}]: {error}")
 
 
 def validate_input(geom: BaseGeometry, horizontal: bool) -> None:
@@ -57,7 +60,7 @@ def validate_input(geom: BaseGeometry, horizontal: bool) -> None:
             raise GeometryTypeError(
                 "expected a 2D input ", geom.geom_type, ": Z/M coordinates"
             )
-    if not geom.is_valid:
+    if not is_valid(geom):
         raise GeometryTypeError(
             "invalid input ", geom.geom_type, f": {shapely.is_valid_reason(geom)}"
         )
@@ -125,38 +128,44 @@ def _repair_line(
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError("cannot resolve the input line in the local metric")
     direction = (radial / radius) / scale
+    projection_error = None
     for step in _trial_shifts(limit):
         adjusted = xy + direction * step
         if _lattice._max_shift(src, xy, adjusted) > limit:
             continue
         try:
             target = np.column_stack(forward.transform(*adjusted.T, errcheck=True))
+            if not np.isfinite(target).all():
+                raise ProjError("non-finite forward projection")
             # Distinct source vertices each have one ordinary projected reference.
             if dst.is_geographic:
                 references = np.empty_like(target)
                 references[order] = raw
                 _lattice._match_longitude_branch(dst, target, references)
             if (
-                not np.isfinite(target).all()
-                or len(np.unique(target, axis=0)) != len(xy)
+                len(np.unique(target, axis=0)) != len(xy)
                 or _lattice._max_shift(dst, raw, target[order]) > limit
                 or _lattice._changed_wrap(dst, raw, target[order])
             ):
                 continue
             restored = np.column_stack(reverse.transform(*target.T, errcheck=True))
-        except ProjError:
+            if not np.isfinite(restored).all():
+                raise ProjError("non-finite inverse projection")
+        except ProjError as exc:
+            # Another trial may still project successfully.
+            projection_error = exc
             continue
-        if not np.isfinite(restored).all() or len(np.unique(restored, axis=0)) != len(
-            xy
-        ):
+        if len(np.unique(restored, axis=0)) != len(xy):
             continue
         if _lattice._changed_wrap(src, xy[order], restored[order]):
             continue
         fixed, inverse = LineString(target[order]), LineString(restored[order])
-        if fixed.is_valid and inverse.is_valid:
+        if is_valid(fixed) and is_valid(inverse):
             if not line.is_simple or (fixed.is_simple and inverse.is_simple):
                 return fixed
-    raise ValueError("a valid LineString could not be reached within max_shift_m")
+    if projection_error is not None:
+        raise ValueError("projection failed during line repair") from projection_error
+    raise RepairFailed("a valid LineString could not be reached within max_shift_m")
 
 
 def _repair_multipolygon(
@@ -201,11 +210,11 @@ def _repair_multipolygon(
                 projected_polygon=projected.geoms[i],
             )
         except ValueError as exc:
-            raise ValueError(f"part[{i}]: {exc}") from exc
+            raise _member_error(i, exc) from exc
         return cast(Polygon, solved_part)
 
     for i, part in enumerate(parts):
-        if not part.is_valid:
+        if not is_valid(part):
             parts[i] = repair_member(i)
 
     def inverse(multi: MultiPolygon) -> MultiPolygon:
@@ -222,30 +231,26 @@ def _repair_multipolygon(
 
     fixed = shapely.multipolygons(parts)
     restored = inverse(fixed)
-    if not restored.is_valid:
-        invalid = np.flatnonzero(
-            ~shapely.is_valid(np.asarray(restored.geoms, dtype=object))
-        )
+    if not is_valid(restored):
+        invalid = np.flatnonzero(~is_valid(np.asarray(restored.geoms, dtype=object)))
         if invalid.size:
             for i in invalid:
                 parts[i] = repair_member(int(i))
             fixed = shapely.multipolygons(parts)
             restored = inverse(fixed)
-    if fixed.is_valid and restored.is_valid:
+    if is_valid(fixed) and is_valid(restored):
         return fixed
 
     # Individual polygons may be valid while pairs overlap or share an edge.
     # Only members connected by such a conflict participate in a joint solve.
     neighbors = [set() for _ in parts]
     for multi in (fixed, restored):
-        if multi.is_valid:
+        if is_valid(multi):
             continue
         members = np.asarray(multi.geoms, dtype=object)
         left, right = shapely.STRtree(members).query(members)
         for a, b in zip(left, right):
-            if a < b and not shapely.is_valid(
-                shapely.multipolygons([members[a], members[b]])
-            ):
+            if a < b and not is_valid(shapely.multipolygons([members[a], members[b]])):
                 neighbors[a].add(b)
                 neighbors[b].add(a)
     visited = set()
@@ -272,8 +277,8 @@ def _repair_multipolygon(
         for j, member in zip(ids, cast(MultiPolygon, solved).geoms, strict=True):
             parts[j] = member
     fixed = shapely.multipolygons(parts)
-    if not fixed.is_valid or not inverse(fixed).is_valid:
-        raise ValueError(
+    if not is_valid(fixed) or not is_valid(inverse(fixed)):
+        raise RepairFailed(
             "the repaired MultiPolygon or its inverse projection is invalid"
         )
     return fixed
@@ -331,7 +336,7 @@ def repair_geometry(
         for i, (before, after) in enumerate(
             zip(source.geoms, projected.geoms, strict=True)
         ):
-            if not after.is_valid or (after.is_empty and not before.is_empty):
+            if not is_valid(after) or (after.is_empty and not before.is_empty):
                 try:
                     after = repair_geometry(
                         before, after, src, dst, forward, reverse, limit
@@ -352,16 +357,19 @@ def repair_geometry(
             raise ValueError(
                 "inverse projection failed for repaired collection"
             ) from exc
+        if not np.isfinite(restored).all():
+            raise ValueError("non-finite inverse projection for repaired collection")
         if (
-            fixed.is_valid
+            is_valid(fixed)
             and not fixed.is_empty
-            and np.isfinite(restored).all()
-            and shapely.set_coordinates(fixed, restored).is_valid
+            and is_valid(shapely.set_coordinates(fixed, restored))
         ):
             return fixed
-        raise ValueError("the repaired collection or its inverse projection is invalid")
+        raise RepairFailed(
+            "the repaired collection or its inverse projection is invalid"
+        )
     if limit == 0:
-        raise ValueError("repair requires a positive max_shift_m")
+        raise RepairFailed("repair requires a positive max_shift_m")
     if isinstance(source, LineString) and isinstance(projected, LineString):
         return _repair_line(source, projected, src, dst, forward, reverse, limit)
     if isinstance(source, MultiPolygon) and isinstance(projected, MultiPolygon):

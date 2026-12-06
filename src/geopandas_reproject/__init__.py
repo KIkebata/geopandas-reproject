@@ -3,10 +3,12 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ._errors import RepairWarning as RepairWarning
+
 if TYPE_CHECKING:
     from .api import to_crs as to_crs
 
-__all__ = ["to_crs"]
+__all__ = ["RepairWarning", "to_crs"]
 
 
 def __getattr__(name: str) -> Callable[..., object]:
